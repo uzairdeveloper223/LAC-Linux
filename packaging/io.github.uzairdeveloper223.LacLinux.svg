@@ -1,18 +1,45 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f6a13c"/>
-      <stop offset="1" stop-color="#e5643a"/>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a1b3d"/>
+      <stop offset="0.45" stop-color="#6b2a4a"/>
+      <stop offset="1" stop-color="#c2413a"/>
     </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff8a3c"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="4" y="4" width="120" height="120" rx="27"/>
+    </clipPath>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)"/>
-  <g fill="#2b1a13">
-    <path d="M40 48h8v8h8v8h-8v8h-8v-8h-8v-8h8z"/>
-    <circle cx="78" cy="56" r="6"/>
-    <circle cx="92" cy="70" r="6"/>
-    <circle cx="78" cy="84" r="6"/>
-    <circle cx="64" cy="70" r="6"/>
+
+  <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#sky)"/>
+
+  <g clip-path="url(#tile)">
+    <circle cx="64" cy="106" r="33" fill="url(#sun)"/>
+    <path d="M4 98h120v26H4z" fill="#1b1026" opacity="0.85"/>
+
+    <path d="M24 98c3-14 6-22 10-29-1 10-1 19 1 29z" fill="#1b1026"/>
+    <g stroke="#1b1026" stroke-width="2.6" stroke-linecap="round" fill="none">
+      <path d="M34 69c-6-4-11-3-15 1"/>
+      <path d="M34 69c-5-7-10-9-15-9"/>
+      <path d="M34 69c1-8-1-13-5-16"/>
+      <path d="M34 69c6-3 10-1 13 4"/>
+    </g>
+
+    <path d="M100 98c1-9 2-15 4-20-1 7-1 13 1 20z" fill="#1b1026"/>
+    <g stroke="#1b1026" stroke-width="2.2" stroke-linecap="round" fill="none">
+      <path d="M104 78c-4-3-7-2-9 1"/>
+      <path d="M104 78c3-3 6-2 8 1"/>
+      <path d="M104 78c0-4-1-6-3-8"/>
+    </g>
   </g>
-  <path d="M34 92c14 8 46 8 60 0" stroke="#2b1a13" stroke-width="0" fill="none"/>
+
+  <g fill="none" stroke="#ffffff" stroke-linecap="round">
+    <circle cx="64" cy="52" r="15" stroke-width="5.5"/>
+    <path d="M64 29v8M64 67v8M41 52h8M79 52h8" stroke-width="5.5"/>
+  </g>
+  <circle cx="64" cy="52" r="3.2" fill="#ffffff"/>
 </svg>

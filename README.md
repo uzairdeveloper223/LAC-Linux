@@ -100,7 +100,7 @@ engine, then adds the game.
 
 ```bash
 ./packaging/build-deb.sh
-sudo apt install ./build/lac-linux_0.1.0_amd64.deb
+sudo apt install ./build/lac-linux_0.1.1_amd64.deb
 ```
 
 The package installs `lac-linux` and `lac-assets`. No Flatpak, no Snap.
@@ -119,9 +119,23 @@ storage/emulated/0/Android/media/<pkg>
 sdcard                       -> storage/emulated/0
 ```
 
-`storage.py` creates the tree, places the OBB where the game looks for it, and
-maps an Android path to the host path with `map_path()`. The loader will use
-that map to rewrite `open`, `stat` and `access` calls from the game.
+`storage.py` creates the tree and maps an Android path to the host path with
+`map_path()`. The loader will use that map to rewrite `open`, `stat` and
+`access` calls from the game.
+
+Extraction and OBB placement are driven by what the XAPK actually holds, not by
+this one game:
+
+- **Extract** pulls every APK (base and splits) and every OBB, and skips a file
+  that is already there with the same size. It reports how many of each it
+  wrote.
+- **Place OBB** finds every runtime on the machine that reads this game's OBBs
+  and puts each OBB in each one: the LAC Linux prefix, bifrost-emu (both its
+  managed and base roots) and Waydroid when present. A runtime is only a
+  target when its folder already exists.
+- The copy is a hard link when both paths are on the same file system, so a
+  400 MB OBB is not copied a second time. Otherwise it falls back to a copy.
+- Launch does this automatically before it starts the game.
 
 Set `LAC_DATA_DIR` to move the whole library.
 

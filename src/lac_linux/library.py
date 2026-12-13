@@ -36,6 +36,8 @@ class Game:
     graphics: str = "Unknown"
     size: int = 0
     icon: str = ""
+    expansions: list = field(default_factory=list)
+    splits: list = field(default_factory=list)
     game_input: dict = field(default_factory=dict)
     settings: dict = field(default_factory=dict)
 
@@ -60,6 +62,8 @@ class Game:
             "graphics": self.graphics,
             "size": self.size,
             "icon": self.icon,
+            "expansions": self.expansions,
+            "splits": self.splits,
             "input": self.game_input,
             "settings": self.settings,
         }
@@ -82,6 +86,8 @@ class Game:
             graphics=data.get("graphics", "Unknown"),
             size=data.get("size", 0),
             icon=data.get("icon", ""),
+            expansions=data.get("expansions", []),
+            splits=data.get("splits", []),
             game_input=data.get("input", {}),
             settings=data.get("settings", {}),
         )
@@ -149,6 +155,10 @@ def inspect_xapk(path: Path) -> Game:
             icon_file.write_bytes(xapk.read("icon.png"))
             icon_path = str(icon_file)
 
+        expansions = [entry for entry in (meta.get("expansions") or [])
+                      if isinstance(entry, dict)]
+        splits = [entry.get("file", "") for entry in (meta.get("split_apks") or [])
+                  if isinstance(entry, dict) and entry.get("file")]
         game = Game(
             package=package,
             name=meta.get("name") or package,
@@ -160,32 +170,49 @@ def inspect_xapk(path: Path) -> Game:
             graphics=graphics,
             size=int(meta.get("total_size", 0) or 0),
             icon=icon_path,
+            expansions=expansions,
+            splits=splits,
         )
         game.save()
         return game
 
 
-def extract_payload(game: Game, progress=None) -> Path:
-    """Extract the APK and OBB beside the game entry. Returns the files dir."""
+def payload_members(game: Game) -> dict[str, list[str]]:
+    """What an XAPK holds: every APK (base and splits) and every OBB."""
+    src = Path(game.source)
+    if not src.is_file():
+        return {"apks": [], "obbs": []}
+    with zipfile.ZipFile(src) as xapk:
+        names = xapk.namelist()
+    apks = [n for n in names if n.lower().endswith(".apk")]
+    obbs = [n for n in names if n.lower().endswith(".obb")]
+    return {"apks": apks, "obbs": obbs}
+
+
+def extract_payload(game: Game, progress=None) -> dict[str, list[Path]]:
+    """Extract every APK and OBB beside the game entry.
+
+    Splits and expansion files keep the name from the XAPK. A file that is
+    already there with the same size is skipped, so a second press is cheap.
+    """
     src = Path(game.source)
     if not src.is_file():
         raise FileNotFoundError(f"Source XAPK is gone: {src}")
     out = game.dir / "files"
     out.mkdir(parents=True, exist_ok=True)
+    written: dict[str, list[Path]] = {"apks": [], "obbs": []}
     with zipfile.ZipFile(src) as xapk:
-        members = [
-            n for n in xapk.namelist()
-            if n.lower().endswith(".apk") or n.lower().endswith(".obb")
-        ]
+        members = [n for n in xapk.namelist()
+                   if n.lower().endswith(".apk") or n.lower().endswith(".obb")]
         for i, name in enumerate(members, 1):
             if progress:
                 progress(i, len(members), name)
             target = out / Path(name).name
-            if target.is_file() and target.stat().st_size == xapk.getinfo(name).file_size:
-                continue
-            with xapk.open(name) as fsrc, open(target, "wb") as fdst:
-                shutil.copyfileobj(fsrc, fdst, 4 * 1024 * 1024)
-    return out
+            if not (target.is_file() and target.stat().st_size == xapk.getinfo(name).file_size):
+                with xapk.open(name) as fsrc, open(target, "wb") as fdst:
+                    shutil.copyfileobj(fsrc, fdst, 4 * 1024 * 1024)
+            (written["obbs"] if name.lower().endswith(".obb") else written["apks"]).append(target)
+    return written
 
 
 def human_size(num: int) -> str:

@@ -26,6 +26,7 @@ class LacApplication(Adw.Application):
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
+        Gtk.Window.set_default_icon_name(APP_ID)
         self._add_action("about", self._on_about)
         self._add_action("quit", lambda *_: self.quit())
 

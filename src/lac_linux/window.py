@@ -315,11 +315,17 @@ class GamePage(Adw.NavigationPage):
         for backend in runtime.backends(game):
             row = Adw.ActionRow(title=backend.name, subtitle=backend.reason)
             if backend.id == "translator" and not backend.available:
-                install = Gtk.Button(label="Install", valign=Gtk.Align.CENTER,
-                                     css_classes=["suggested-action"])
-                install.connect("clicked", self._on_install_bifrost)
-                row.add_suffix(install)
-                row.set_activatable_widget(install)
+                if setup.is_installed():
+                    retry = Gtk.Button(label="Refresh", valign=Gtk.Align.CENTER)
+                    retry.connect("clicked", lambda _b: self.rebuild())
+                    row.add_suffix(retry)
+                    row.set_activatable_widget(retry)
+                else:
+                    install = Gtk.Button(label="Install", valign=Gtk.Align.CENTER,
+                                         css_classes=["suggested-action"])
+                    install.connect("clicked", self._on_install_bifrost)
+                    row.add_suffix(install)
+                    row.set_activatable_widget(install)
             else:
                 state = Gtk.Label(label="Ready" if backend.available else "Unavailable")
                 state.add_css_class("badge")
@@ -369,14 +375,16 @@ class GamePage(Adw.NavigationPage):
 
     def _on_place_obb(self, _button) -> None:
         try:
-            target = storage.place_obb(self.game)
+            results = storage.place_obbs(self.game)
         except OSError as exc:
             self.toasts.add_toast(Adw.Toast(title=f"Could not place OBB: {exc}"))
             return
-        if target:
-            self.toasts.add_toast(Adw.Toast(title=f"OBB ready: {target.name}"))
+        if results:
+            places = {item["target"].parent for item in results}
+            self.toasts.add_toast(Adw.Toast(
+                title=f"OBB ready in {len(places)} place{'s' if len(places) != 1 else ''}"))
         else:
-            self.toasts.add_toast(Adw.Toast(title="No OBB extracted yet. Use Extract first."))
+            self.toasts.add_toast(Adw.Toast(title="No OBB found. Use Extract first."))
 
     def _info_row(self, title: str, value: str) -> Adw.ActionRow:
         row = Adw.ActionRow(title=title, subtitle=value or "—")
@@ -450,8 +458,11 @@ class GamePage(Adw.NavigationPage):
 
         def work() -> None:
             try:
-                out = extract_payload(game)
-                msg = f"Extracted to {out}"
+                written = extract_payload(game)
+                msg = (f"Extracted {len(written['apks'])} APK"
+                       f"{'s' if len(written['apks']) != 1 else ''} and "
+                       f"{len(written['obbs'])} OBB"
+                       f"{'s' if len(written['obbs']) != 1 else ''}")
                 err = False
             except Exception as exc:  # noqa: BLE001
                 msg = f"Extract failed: {exc}"

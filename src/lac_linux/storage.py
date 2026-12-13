@@ -72,76 +72,96 @@ def ensure(game: Game) -> dict[str, Path]:
     return tree
 
 
-def place_obb(game: Game) -> Path | None:
-    """Put the OBB where the game looks for it."""
+def obb_files(game: Game) -> list[Path]:
+    """Every OBB of the game, extracted to the library when missing."""
     files_dir = game.dir / "files"
-    obbs = sorted(files_dir.glob("*.obb")) if files_dir.is_dir() else []
-    if not obbs:
-        return None
-    target_dir = paths(game)["external_obb"]
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / obbs[0].name
-    if target.is_symlink() or target.exists():
-        if target.is_symlink() and target.resolve() == obbs[0].resolve():
-            return target
-        target.unlink()
-    try:
-        target.symlink_to(obbs[0].resolve())
-    except OSError:
-        import shutil
-
-        shutil.copyfile(obbs[0], target)
-    return target
-
-
-def obb_from_xapk(game: Game) -> Path | None:
-    """The game's OBB, extracted to the library if it is not there yet."""
-    files_dir = game.dir / "files"
-    if files_dir.is_dir():
-        for candidate in sorted(files_dir.glob("*.obb")):
-            return candidate
+    found = sorted(files_dir.glob("*.obb")) if files_dir.is_dir() else []
     source = Path(game.source) if game.source else None
     if not (source and source.is_file()):
-        return None
+        return found
     import shutil
     import zipfile
 
     files_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(source) as archive:
         members = [n for n in archive.namelist() if n.lower().endswith(".obb")]
-        if not members:
-            return None
-        member = members[0]
-        target = files_dir / Path(member).name
-        if not target.is_file() or target.stat().st_size != archive.getinfo(member).file_size:
+        for member in members:
+            target = files_dir / Path(member).name
+            expected = archive.getinfo(member).file_size
+            if target.is_file() and target.stat().st_size == expected:
+                if target not in found:
+                    found.append(target)
+                continue
             with archive.open(member) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
-    return target
+            found.append(target)
+    return found
 
 
-# Where bifrost-emu (Asgard) keeps an installed app's external storage.
 def bifrost_obb_dir(package: str) -> Path:
+    """Where bifrost-emu (Asgard) keeps an installed app's OBBs."""
     base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     return (base / "bifrost" / "android" / package / "managed" / "rootfs"
             / "storage" / "emulated" / "0" / "Android" / "obb" / package)
 
 
-def install_obb_for_bifrost(game: Game) -> Path | None:
-    """Copy the OBB into the place bifrost-emu's Android layer reads."""
-    obb = obb_from_xapk(game)
-    if obb is None:
-        return None
-    target_dir = bifrost_obb_dir(game.package)
-    if not target_dir.parent.is_dir():
-        return None
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / obb.name
-    if target.is_file() and target.stat().st_size == obb.stat().st_size:
-        return target
-    import shutil
+def obb_targets(game: Game) -> list[tuple[str, Path]]:
+    """Every runtime on this machine that reads this game's OBBs.
 
-    shutil.copyfile(obb, target)
-    return target
+    A target counts only when its parent directory exists, so nothing is
+    created for a runtime the user does not have.
+    """
+    targets: list[tuple[str, Path]] = [("LAC Linux", paths(game)["external_obb"])]
+    bases = [Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")),
+             Path.home() / ".local" / "share"]
+    seen = {p for _label, p in targets}
+    for base in bases:
+        for variant, label in (("managed/rootfs", "bifrost-emu"),
+                               ("rootfs", "bifrost-emu")):
+            candidate = (base / "bifrost" / "android" / game.package / variant
+                         / "storage" / "emulated" / "0" / "Android" / "obb" / game.package)
+            if candidate.parent.is_dir() and candidate not in seen:
+                targets.append((label, candidate))
+                seen.add(candidate)
+        waydroid = (base / "waydroid" / "data" / "media" / "0" / "Android"
+                    / "obb" / game.package)
+        if waydroid.parent.is_dir() and waydroid not in seen:
+            targets.append(("Waydroid", waydroid))
+            seen.add(waydroid)
+    return targets
+
+
+def place_obbs(game: Game, progress=None) -> list[dict]:
+    """Put every OBB where every installed runtime looks for it.
+
+    A hard link is used when the file systems agree so a 400 MB OBB is not
+    copied twice; otherwise the file is copied.
+    """
+    obbs = obb_files(game)
+    if not obbs:
+        return []
+    results: list[dict] = []
+    for index, (_label, target_dir) in enumerate(obb_targets(game), 1):
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for obb in obbs:
+            target = target_dir / obb.name
+            if progress:
+                progress(index, len(obb_targets(game)), target_dir.name)
+            if target.is_file() and target.stat().st_size == obb.stat().st_size:
+                results.append({"target": target, "action": "present"})
+                continue
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            action = "linked"
+            try:
+                os.link(obb, target)
+            except OSError:
+                import shutil
+
+                shutil.copyfile(obb, target)
+                action = "copied"
+            results.append({"target": target, "action": action})
+    return results
 
 
 def map_path(game: Game, android_path: str) -> Path:

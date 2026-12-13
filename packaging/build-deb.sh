@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.1}"
 ARCH="$(dpkg --print-architecture)"
 PKG="lac-linux"
 STAGE="$ROOT/build/deb/${PKG}"
@@ -27,6 +27,10 @@ cp packaging/lac-assets "$STAGE/usr/bin/lac-assets"
 cp packaging/lac-keys "$STAGE/usr/bin/lac-keys"
 cp packaging/io.github.uzairdeveloper223.LacLinux.desktop "$STAGE/usr/share/applications/"
 cp packaging/io.github.uzairdeveloper223.LacLinux.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/"
+for size in 48 128 256; do
+  install -Dm644 "packaging/icons/io.github.uzairdeveloper223.LacLinux-${size}.png" \
+    "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/io.github.uzairdeveloper223.LacLinux.png"
+done
 cp README.md LICENSE AUTHORS "$STAGE/usr/share/doc/${PKG}/"
 chmod +x "$STAGE/usr/bin/lac-linux" "$STAGE/usr/bin/lac-assets" "$STAGE/usr/bin/lac-keys"
 

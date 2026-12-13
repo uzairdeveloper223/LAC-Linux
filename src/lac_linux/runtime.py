@@ -42,11 +42,20 @@ def native_binary() -> str:
 
 
 def translator_binary() -> str:
-    """A user-mode ARM64 translator that runs APKs on x86_64 Linux."""
+    """A user-mode ARM64 translator that runs APKs on x86_64 Linux.
+
+    A desktop launch rarely has ~/.local/bin in PATH, so the known install
+    locations are checked too.
+    """
     for name in ("bifrost-emu", "bifrost"):
         found = shutil.which(name)
         if found:
             return found
+    for candidate in (Path.home() / ".local" / "bin" / "bifrost-emu",
+                      Path("/usr/local/bin/bifrost-emu"),
+                      Path("/usr/bin/bifrost-emu")):
+        if candidate.is_file():
+            return str(candidate)
     return ""
 
 
@@ -82,7 +91,7 @@ def backends(game: Game) -> list[Backend]:
         )
 
     if translator:
-        translator_reason = "bifrost-emu found. It installs and starts the XAPK."
+        translator_reason = "bifrost-emu found. Launch starts the installed app."
     else:
         translator_reason = ("bifrost-emu is not installed. It runs ARM64 APKs on x86-64 "
                              "Linux with no Android container.")
@@ -107,11 +116,26 @@ def recommend(game: Game) -> Backend:
     return backends(game)[0]
 
 
-def asgard_binary() -> str:
-    for name in ("asgard",):
+def gamemode_binary() -> str:
+    for name in ("gamemoderun",):
         found = shutil.which(name)
         if found:
             return found
+    for candidate in (Path("/usr/games/gamemoderun"), Path("/usr/bin/gamemoderun")):
+        if candidate.is_file():
+            return str(candidate)
+    return ""
+
+
+def asgard_binary() -> str:
+    found = shutil.which("asgard")
+    if found:
+        return found
+    for candidate in (Path.home() / ".local" / "bin" / "asgard",
+                      Path("/usr/local/bin/asgard"),
+                      Path("/usr/bin/asgard")):
+        if candidate.is_file():
+            return str(candidate)
     return ""
 
 
@@ -137,9 +161,11 @@ def launch_env(backend: Backend, game: Game | None = None) -> dict[str, str]:
 def prepare(backend: Backend, game: Game) -> str:
     """Work to do before launching. Returns a short status line."""
     if backend.id == "translator":
-        if storage.install_obb_for_bifrost(game):
-            return "OBB placed for bifrost-emu."
-        return "No OBB found; the game may wait at a black screen."
+        results = storage.place_obbs(game)
+        if not results:
+            return "No OBB found; the game may wait at a black screen."
+        count = len({item["target"] for item in results})
+        return f"OBB ready in {count} place{'s' if count != 1 else ''}."
     return ""
 
 
@@ -150,8 +176,9 @@ def launch_command(backend: Backend, game: Game) -> list[str] | None:
         emulator = asgard_binary() if storage.bifrost_obb_dir(game.package).parent.parent.parent.parent.parent.parent.is_dir() else ""
         command = ([emulator, "run", game.package] if emulator
                    else [translator_binary(), package_file(game)])
-        if shutil.which("gamemoderun"):
-            return ["gamemoderun", *command]
+        gamemode = gamemode_binary()
+        if gamemode:
+            return [gamemode, *command]
         return command
     if backend.id == "waydroid" and backend.available:
         return ["waydroid", "app", "launch", game.package]
