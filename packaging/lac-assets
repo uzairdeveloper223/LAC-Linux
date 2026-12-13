@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Asset extractor wrapper for the installed package.
+set -euo pipefail
+LIBDIR="/usr/share/lac-linux"
+if [ ! -d "$LIBDIR" ]; then
+  LIBDIR="/usr/lib/lac-linux"
+fi
+exec python3 "$LIBDIR/tools/lac_assets.py" "$@"

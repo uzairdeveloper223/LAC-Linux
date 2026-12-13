@@ -1,0 +1,15 @@
+# Game payloads (large; keep them out of git)
+assets/
+*.xapk
+*.apk
+*.obb
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Editor / tooling
+.freebuff/
+build/
+dist/

@@ -1,0 +1,158 @@
+"""Pick a runtime for a game and report honestly what can run."""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import storage
+
+from .library import Game
+
+HOST_ABI = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv7l": "arm",
+}
+
+
+@dataclass
+class Backend:
+    id: str
+    name: str
+    available: bool
+    reason: str
+
+
+def host_abi() -> str:
+    return HOST_ABI.get(platform.machine().lower(), platform.machine().lower())
+
+
+def native_binary() -> str:
+    for name in ("lac-runtime", "lac_runtime"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def translator_binary() -> str:
+    """A user-mode ARM64 translator that runs APKs on x86_64 Linux."""
+    for name in ("bifrost-emu", "bifrost"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def package_file(game: Game) -> str:
+    """An APK or XAPK the translator can install. Uses the source if needed."""
+    files = game.dir / "files"
+    if files.is_dir():
+        for pattern in ("*.apk", "*.xapk"):
+            for candidate in sorted(files.glob(pattern)):
+                return str(candidate)
+    source = Path(game.source) if game.source else None
+    if source and source.is_file():
+        return str(source)
+    return ""
+
+
+def native_possible(game: Game) -> bool:
+    return host_abi() in game.abis and bool(native_binary())
+
+
+def backends(game: Game) -> list[Backend]:
+    host = host_abi()
+    waydroid = shutil.which("waydroid")
+    native = native_binary()
+    translator = translator_binary()
+
+    if host in game.abis:
+        native_reason = "Native loader found." if native else "No native loader built yet."
+    else:
+        native_reason = (
+            f"This build has {', '.join(game.abis) or 'no'} libraries; "
+            f"your machine is {host}. Native loading needs matching code."
+        )
+
+    if translator:
+        translator_reason = "bifrost-emu found. It installs and starts the XAPK."
+    else:
+        translator_reason = ("bifrost-emu is not installed. It runs ARM64 APKs on x86-64 "
+                             "Linux with no Android container.")
+
+    return [
+        Backend("native", "Native", native_possible(game), native_reason),
+        Backend("translator", "ARM64 translator", bool(translator) and bool(package_file(game)),
+                translator_reason),
+        Backend(
+            "waydroid",
+            "Waydroid",
+            bool(waydroid),
+            "Android container found." if waydroid else "Waydroid is not installed.",
+        ),
+    ]
+
+
+def recommend(game: Game) -> Backend:
+    for backend in backends(game):
+        if backend.available:
+            return backend
+    return backends(game)[0]
+
+
+def asgard_binary() -> str:
+    for name in ("asgard",):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def launch_env(backend: Backend, game: Game | None = None) -> dict[str, str]:
+    """Environment a backend needs.
+
+    bifrost-emu's Wayland path faults inside the host eglInitialize on Mesa;
+    its X11 path renders. So the X11 driver is picked when an X display is
+    present. The game window still shows in the desktop session.
+    """
+    env: dict[str, str] = {}
+    if backend.id == "translator" and os.environ.get("DISPLAY"):
+        env.update({"SDL_VIDEODRIVER": "x11", "EGL_PLATFORM": "x11"})
+    if backend.id == "translator" and game is not None:
+        from .inputmap import settings_merged
+
+        resolution = str(settings_merged(game.settings).get("resolution", "540"))
+        if resolution:
+            env["BIFROST_ANDROID_RESOLUTION"] = resolution
+    return env
+
+
+def prepare(backend: Backend, game: Game) -> str:
+    """Work to do before launching. Returns a short status line."""
+    if backend.id == "translator":
+        if storage.install_obb_for_bifrost(game):
+            return "OBB placed for bifrost-emu."
+        return "No OBB found; the game may wait at a black screen."
+    return ""
+
+
+def launch_command(backend: Backend, game: Game) -> list[str] | None:
+    if backend.id == "native" and backend.available:
+        return [native_binary(), "--package", game.package, "--source", game.source]
+    if backend.id == "translator" and backend.available:
+        emulator = asgard_binary() if storage.bifrost_obb_dir(game.package).parent.parent.parent.parent.parent.parent.is_dir() else ""
+        command = ([emulator, "run", game.package] if emulator
+                   else [translator_binary(), package_file(game)])
+        if shutil.which("gamemoderun"):
+            return ["gamemoderun", *command]
+        return command
+    if backend.id == "waydroid" and backend.available:
+        return ["waydroid", "app", "launch", game.package]
+    return None

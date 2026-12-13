@@ -1,0 +1,274 @@
+# LAC Linux
+
+An open-source GTK4 client for **Los Angeles Crimes** on Linux.
+
+The app keeps your games in a library, shows what each build contains, maps
+keyboard and mouse controls, and gives the game Android-shaped storage so saves
+and the OBB have a home.
+
+Every part of the pipeline is here and runs: import, storage, input mapping,
+ELF inspection and asset extraction. The native game loader is the one piece
+still missing, and the reason is below.
+
+![Library and game page](docs/screenshot-library.png)
+
+![Los Angeles Crimes running through bifrost-emu on Linux](docs/screenshot-ingame.png)
+
+## What the game is
+
+Read from `assets/Los-Angeles-Crimes-2.0.1.xapk` (package `com.MA.LAC`, version
+2.0.1, version code 65):
+
+| Item | Value |
+| --- | --- |
+| Engine | Unity 6000.3.18f1, IL2CPP scripting |
+| Native code | `arm64-v8a` and `armeabi-v7a` only |
+| Libraries | `libmain.so`, `libunity.so` (28 MB), `libil2cpp.so` (50 MB), plus ad SDKs |
+| Dynamic deps | `libc`, `libm`, `libdl`, `liblog`, `libandroid`, `libEGL`, `libmediandk`, `libz` |
+| Payload | 400 MB OBB with a 346 MB `data.unity3d` bundle |
+| Min / target SDK | 25 / 36 |
+
+`libmain.so` and `libil2cpp.so` want only bionic `libc`, `libm`, `libdl` and
+`liblog`. `libunity.so` wants the Android platform: `libandroid`, `libEGL` and
+`libmediandk`. That is a small, known shim surface.
+
+## Why the native route is stuck on x86-64
+
+Cordial can map Roblox's `libroblox.so` because Roblox ships an **x86-64**
+Android build. This game ships **ARM only**. On an x86-64 desktop there is no
+matching machine code to map, so a loader alone cannot start it. The app says
+this in the Runtime section and in the Launch dialog instead of pretending.
+
+Three routes, in order of effort:
+
+1. **Waydroid** — runs the build as it is, with ARM translation inside Android.
+   The app detects it and launches with `waydroid app launch com.MA.LAC`.
+2. **ARM64 host** — on an ARM64 Linux machine the native route needs only the
+   bionic linker and the Android shims. No translator.
+3. **x86-64 with a translator** — bionic linker, Android shims and box64 or
+   FEX-Emu for the ARM code. Possible, slow, and the most work.
+
+## Running ARM64 on x86-64
+
+The game ships no x86-64 code, so a loader alone cannot start it. Other people
+hit this wall too, and there are working answers now:
+
+| Project | What it does | Note |
+| --- | --- | --- |
+| [bifrost-emu](https://github.com/sloppyman2567/bifrost-emu) | User-mode AArch64 JIT with an Android 15 layer, host GL/Vulkan | Unlicense; `bifrost-emu game.xapk`; 15 of 19 games playable, Roblox not yet |
+| [droidloom](https://github.com/denialwm/droidloom) | Android on the Linux kernel in Wayland windows, ARM64 via Teto | newer, no VM |
+| [shiraz](https://github.com/spectre-oss/shiraz) | Standalone ART plus host bridges, ARM64 via Digitalis | GPL-3.0, experimental |
+| [serein](https://github.com/niizam/serein) | ARM64 to x86-64 native bridge for Android 11 emulators | built on AOSP Berberis |
+| [androidrecomp](https://github.com/sp00nznet/androidrecomp) | Lifts ARM64 game code to C, then compiles it for the desktop | per-title work, no emulator |
+
+The app detects a translator and adds it as a backend. With `bifrost-emu` in
+`PATH`, **Launch** runs `bifrost-emu <your XAPK>`. Nothing else to set.
+
+```bash
+git clone https://github.com/sloppyman2567/bifrost-emu && cd bifrost-emu
+make bootstrap
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+For a fully native build of this game on x86-64, the path is static lifting
+(`androidrecomp`) or a translator inside our own loader. Both are large jobs.
+The honest answer today: use a translator or Waydroid.
+
+LAC also publishes Linux **server** builds at
+[lacrimesonline.com/builds](https://lacrimesonline.com/builds). They are
+dedicated servers, not a playable client.
+
+## Install bifrost-emu from the app
+
+Open the game, find the **Runtime** group, and press **Install**. The app
+downloads the bifrost-emu installer, checks its pinned size and SHA-256, and
+runs it. It shows the installer log and a progress bar. After that the Runtime
+row says Ready and **Launch** starts the game.
+
+## Install and run
+
+Needs GTK 4.10+, libadwaita 1.4+, PyGObject.
+
+```bash
+./run.sh
+```
+
+Press **+** and choose the XAPK. The app reads the manifest, icon, ABIs and
+engine, then adds the game.
+
+### Debian package
+
+```bash
+./packaging/build-deb.sh
+sudo apt install ./build/lac-linux_0.1.0_amd64.deb
+```
+
+The package installs `lac-linux` and `lac-assets`. No Flatpak, no Snap.
+
+## Storage
+
+Each game gets an Android-shaped tree under
+`~/.local/share/lac-linux/games/<package>/android/`:
+
+```
+data/data/<pkg>/{files,cache,databases,shared_prefs,no_backup,code_cache}
+data/user/0/<pkg>            -> data/data/<pkg>
+storage/emulated/0/Android/data/<pkg>/{files,cache,no_backup}
+storage/emulated/0/Android/obb/<pkg>
+storage/emulated/0/Android/media/<pkg>
+sdcard                       -> storage/emulated/0
+```
+
+`storage.py` creates the tree, places the OBB where the game looks for it, and
+maps an Android path to the host path with `map_path()`. The loader will use
+that map to rewrite `open`, `stat` and `access` calls from the game.
+
+Set `LAC_DATA_DIR` to move the whole library.
+
+## Input
+
+The game page has one binding group per context: On Foot, Car, Bike,
+Helicopter, Camera and Menus. Click a binding, then press a key or a mouse
+button. Defaults follow the keys the game's own `InputManager` defines: `WASD`,
+`space` jump, `mouse1` fire, `mouse2` aim, `E` interact, `R` reload, `Q` next
+weapon, `1` and `2` weapon slots, `Tab` phone, `F` enter or leave a vehicle,
+`L` lights, `V` first or third person, `Esc` back, arrows in menus.
+
+Values are stored in `game.json`:
+
+```json
+{
+  "input": {
+    "on_foot": { "move_forward": "W", "fire": "mouse1", "look": "mouse-look" },
+    "vehicle": { "steer_left": "A", "throttle": "W", "lights": "L" },
+    "bike": { "steer_left": "A", "throttle": "W", "handbrake": "space" },
+    "helicopter": { "yaw_left": "A", "throttle_up": "Shift_L" },
+    "camera": { "toggle_view": "V", "zoom_in": "mouse3" },
+    "menus": { "phone": "Tab", "confirm": "return", "back": "escape" }
+  },
+  "settings": { "capture_mouse": true, "sensitivity": 1.0, "invert_y": false,
+                "resolution": "540" }
+}
+```
+
+Mouse look, pointer capture and sensitivity are settings, not bindings, because
+the game reads the pointer directly.
+
+## Speed on a normal laptop
+
+Measured on this machine: Intel i5-8365U (15 W, 4 cores), Intel UHD 620,
+Mesa 26.3.2. The GPU is used (`Mesa Intel(R) UHD Graphics 620`), so the GPU is
+not the problem. The frame cost is the ARM64 to x86-64 translation on a 15 W
+CPU, plus Google Ads spending main-thread time in a WebView during loading.
+
+What helps, in order:
+
+1. **Close heavy browser tabs.** Brave held about 60% of the CPU during a test.
+2. **Performance power profile:** `powerprofilesctl set performance`.
+3. **Smaller render size:** the game page has a Display setting. 540 means
+   960 x 540 scaled to the window, and costs much less fill than 720.
+4. **`gamemoderun`:** the app uses it when it is installed.
+5. **Offline start:** `BIFROST_ANDROID_OFFLINE=1` skips the ad WebView load,
+   which is most of the black-screen time. Use it for single player.
+
+Loading has two parts. The first run compiles the app and the Android runtime
+and takes minutes; later runs take about a second for that part. The rest is the
+game starting its engine and asking the ad network for a banner.
+
+bifrost-emu's Wayland path crashes inside `eglInitialize` on this Mesa version.
+The X11 path renders. The app sets `SDL_VIDEODRIVER=x11` and `EGL_PLATFORM=x11`
+when a display is present for that reason.
+
+## Keys and events
+
+The game ships a Unity `InputManager` with 52 axes, so it already takes a
+keyboard and a mouse: `WASD`, `space` jump, `mouse1` fire, `mouse2` aim, `E`
+interact, `R` reload, `Q` weapon, `Tab` phone, `F` enter/exit. `docs/INPUT.md`
+has the full table.
+
+`src/lac_linux/keys.py` maps each binding to its Linux evdev code and its
+Android key code. `src/lac_linux/input_events.py` turns bindings into Android
+key and motion events, keeps the pointer in surface pixels, and applies mouse
+sensitivity and inverted Y. Both have a small CLI or demo:
+
+```bash
+PYTHONPATH=src python3 -m lac_linux.keys
+PYTHONPATH=src python3 -m lac_linux.input_events
+```
+
+## Tools
+
+Inspect the native libraries and get the loader's work list:
+
+```bash
+PYTHONPATH=src python3 -m lac_linux.elfreport path/to/lib*.so
+```
+
+It lists each library's imports, which Android library it needs, and which
+symbols are JNI calls into Java.
+
+Extract assets from the bundles (needs UnityPy, see `requirements-tools.txt`):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-tools.txt
+
+.venv/bin/python tools/lac_assets.py list <input>
+.venv/bin/python tools/lac_assets.py search <input> 'ak47|rifle|heli|car'
+.venv/bin/python tools/lac_assets.py export <input> out/ --types Texture2D,Mesh
+.venv/bin/python tools/lac_assets.py prefab <input> out/ 'Weapon_(AKM|M4|M9)'
+```
+
+`prefab` is the useful one for models. It finds a GameObject by name, walks its
+children, and writes every mesh as OBJ and every material texture as PNG, plus
+a `manifest.json` with the parts. From the OBB bundle:
+
+```
+Weapon_AKM: 5 meshes (body, cover, mag, safety, trigger), 3 textures
+Weapon_UZI: 10 meshes, 3 textures
+Weapon_M1014: 5 meshes, 2 textures
+Weapon_M9: 5 meshes, 2 textures
+Weapon_AWSM: 5 meshes, 3 textures
+Weapon_AR15: 2 meshes, 2 textures
+```
+
+The bundle holds 951 meshes, 1225 textures, 768 materials, 499 audio clips and
+16 406 GameObjects, so the same command works for cars, helicopters and map
+pieces once you know their names (`search` finds them).
+
+## Roadmap
+
+- [x] Library UI, XAPK import, game details, runtime report
+- [x] Binding editor for foot, car and helicopter, plus mouse settings
+- [x] Key table (evdev and Android codes) and event builder with pointer capture
+- [x] Android-shaped storage, OBB placement, path map
+- [x] ELF import report, asset extraction (textures, meshes, whole prefabs)
+- [x] Debian package
+- [ ] bionic ELF loader and Android shims (`libandroid`, `libEGL`, `libmediandk`)
+- [ ] IL2CPP runtime bring-up: `JNI_OnLoad`, asset manager, application context
+- [ ] Pointer capture and relative mouse as Android motion events
+- [ ] Key events as Android key codes, driven by the bindings
+- [ ] ARM64 host support, then an x86-64 translator route
+- [ ] Texture and model viewer inside the app
+
+## Credits
+
+Written by [Uzair Mughal](https://uzair.is-a.dev).
+
+The runtime approach follows the open-source Roblox-on-Linux projects, mainly
+[Cordial](https://github.com/luohoa97/cordial) (GPL-3.0) and
+[mocktail](https://github.com/komaruworld/mocktail) (Apache-2.0). They mapped out
+the Android-library-on-glibc problem first. No code from either project is used
+here.
+
+The UI follows the GNOME design language, with libadwaita and the library
+layout of GNOME Boxes.
+
+Asset reading uses [UnityPy](https://github.com/K0lb3/UnityPy).
+
+Los Angeles Crimes belongs to its authors. This project ships no game code,
+assets or APK and is not affiliated with them. Bring your own copy.
+
+## License
+
+GPL-3.0-or-later. See `LICENSE`.

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=LAC Linux
+GenericName=Game library
+Comment=Run Los Angeles Crimes on Linux
+Exec=lac-linux
+Icon=io.github.uzairdeveloper223.LacLinux
+Terminal=false
+Type=Application
+Categories=Game;ActionGame;
+Keywords=game;android;lac;los angeles crimes;
+StartupNotify=true
+StartupWMClass=io.github.uzairdeveloper223.LacLinux

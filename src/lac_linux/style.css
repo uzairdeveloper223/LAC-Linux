@@ -1,0 +1,58 @@
+/* LAC Linux */
+
+.game-card {
+  padding: 10px;
+  border-radius: 14px;
+}
+
+.game-card:hover {
+  background-color: alpha(currentColor, 0.07);
+}
+
+.game-card:active {
+  background-color: alpha(currentColor, 0.12);
+}
+
+.cover {
+  border-radius: 10px;
+  background-color: alpha(currentColor, 0.08);
+  min-width: 200px;
+  min-height: 112px;
+}
+
+.hero-cover {
+  border-radius: 14px;
+  background-color: alpha(currentColor, 0.08);
+}
+
+.card-name {
+  font-weight: bold;
+}
+
+.badge {
+  background-color: alpha(currentColor, 0.10);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 0.82em;
+}
+
+.keycap {
+  font-family: monospace;
+  background-color: alpha(currentColor, 0.10);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 0.92em;
+}
+
+.keycap.unset {
+  opacity: 0.55;
+}
+
+.hero-title {
+  font-size: 1.9em;
+  font-weight: 800;
+}
+
+.muted {
+  opacity: 0.65;
+}

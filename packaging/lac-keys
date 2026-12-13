@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Show the keymap with evdev and Android codes for the first game in the library.
+set -euo pipefail
+exec python3 -c 'import sys; sys.path.insert(0, "/usr/lib/lac-linux/src"); from lac_linux.keys import main; raise SystemExit(main(sys.argv[1:]))' "$@"
