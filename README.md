@@ -193,27 +193,46 @@ bifrost-emu's Wayland path crashes inside `eglInitialize` on this Mesa version.
 The X11 path renders. The app sets `SDL_VIDEODRIVER=x11` and `EGL_PLATFORM=x11`
 when a display is present for that reason.
 
-## Mouse look (virtual gamepad)
+## Mouse look and pointer capture
 
-bifrost-emu gives Android a touchscreen: the host mouse becomes a finger.
-The game's own `Mouse X` axis therefore never moves, while its keyboard
-bindings do work. The game's `InputManager` also has a full pad layout
-(`Ps4_RH`, `Ps4_RV`, d-pad, L2, R2 and the buttons), so the app makes a
-virtual DualShock 4 with `uinput` instead:
+bifrost-emu gives Android a touchscreen: the host mouse becomes a finger, so
+the game's own `Mouse X` axis never moves. The game's `InputManager` also has
+a full pad layout (`Ps4_RH`, `Ps4_RV`, d-pad, L2, R2 and the buttons), so the
+app makes a virtual DualShock 4 with `uinput`:
 
-- mouse motion becomes right-stick deflection, scaled by the new
-  **Look sensitivity (pad)** setting and back to centre when the mouse stops
+- mouse motion moves the right stick, scaled by **Look sensitivity (pad)**
 - left mouse button is R2 (fire, held while pressed)
-- right mouse button is L2 (aim, held for as long as you keep it down)
-- the pad is created before the emulator starts, so it sees a controller
-- it removes itself, and stops, when the game process ends
+- right mouse button toggles L2 (aim on, aim off); the status row shows it
+- the pad is ready before the emulator starts, so SDL sees it at start
+- the pad carries the controls even when the pointer is free
 
-The **Mouse** group on the game page has the switch, the sensitivity and a
-**Test** button that creates the pad, moves it and reads the events back
-from the kernel. Your user must be in the `input` group, because
-`/dev/uinput` is root-owned. On this machine `id -nG` shows `input`, the
-test returns `ok`, and the pad disappears when the game stops. I have not
-played the game with it yet, so the in-game aim is for you to check.
+Only one pad helper runs at a time. A second one would make a second
+controller, and Android could pick the one nobody feeds.
+
+The pointer is captured only when the player is really in a world scene. The
+game logs `[NetworkManager] Server scene changed: Island` when a world loads,
+and the helper follows that log. In a menu, on the phone or in the editor the
+pointer stays a normal pointer, so clicks go where you point. See
+`docs/INPUT.md` for the log lines and the editor classes.
+
+While captured, the pointer is hidden and confined to the game window. The
+helper also takes every XInput2 pointer device away from the other clients,
+which is the part that matters: bifrost-emu reads the pointer as relative
+XInput2 motion, and raw motion passes a pointer grab. With the devices held,
+the emulator sees no motion and no button at all, so the game gets no touch
+drags, no stray taps and no weapon wheel from the desktop, and the desktop
+gets no clicks. A device grab ends when the helper exits, so a crash cannot
+leave the mouse dead.
+**F9** or the **middle mouse button** frees it; a **click in the game window**
+takes it back. The **Input status** row on the game page shows the mode, the
+scene and the capture state.
+
+Your user must be in the `input` group, because `/dev/uinput` is root-owned.
+The **Test** button on the game page creates the pad, moves it and reads the
+events back from the kernel. On this machine `id -nG` shows `input` and the
+test returns `ok`; the window finder and the pointer grab were tested against
+a real X11 window. I have not played the game with this build, so the in-game
+feel is for you to check.
 
 ## Keys and events
 
@@ -333,7 +352,7 @@ pieces once you know their names (`search` finds them).
 - [ ] `libmediandk`: calls answer `ENOSYS`, so video has no path
 - [ ] IL2CPP bring-up: entry points found, but no Java layer or application context yet
 - [x] Pointer capture and relative mouse as Android motion events
-- [x] Mouse look through a virtual gamepad (right stick, L2 aim, R2 fire)
+- [x] Mouse look through a virtual gamepad (right stick, L2 aim toggle, R2 fire)
 - [x] Key events as Android key codes, driven by the bindings
 - [x] x86-64 translator route (bifrost-emu)
 - [ ] ARM64 host launch (loader maps and relocates; execution untested)
