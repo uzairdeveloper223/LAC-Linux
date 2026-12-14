@@ -235,9 +235,27 @@ the list of what is still missing (execution on x86-64, media, and a Java
 layer for Unity's asset manager).
 
 On this machine, with the real files, it applies 53 428 relocations to
-`libunity.so` and 302 254 to `libil2cpp.so`, leaves 55 imports unresolved,
-and reads `data.unity3d` from the APK. On an ARM64 machine the same loader
-can call `JNI_OnLoad`; that path has no test here.
+`libunity.so` and 302 254 to `libil2cpp.so`, leaves 4 imports unresolved
+(`__sF` and one thread guard), and reads `data.unity3d` from the APK. The
+NDK shims cover the looper, the frame callback, sensors, hardware buffers
+and the media format keys. On an ARM64 machine the same loader can call
+`JNI_OnLoad`; that path has no test here.
+
+## Textures and models
+
+The game page has a **Textures and models** row. It opens a viewer for the
+assets of that game. **Extract** reads the OBB with UnityPy, then the page
+lists every PNG as a thumbnail and every OBJ as a wireframe with its vertex
+and face count and its size. Press a texture to see it full size. Press a
+model to draw it. The folder button opens any other folder of exported
+assets.
+
+On this machine I exported `Weapon_M9` (5 meshes, 2 textures) and the page
+showed both textures and drew the hammer mesh with 364 verts and 292 faces.
+
+![Texture viewer](docs/screenshot-textures.png)
+
+![Model viewer](docs/screenshot-models.png)
 
 ## Tools
 
@@ -289,13 +307,14 @@ pieces once you know their names (`search` finds them).
 - [x] Debian package
 - [x] ELF loader for AArch64: segments, relocations, symbol resolution
 - [x] Shims: `liblog`, `libandroid` assets (real APK reading), `libEGL` to the host
-- [ ] `libmediandk` and the remaining NDK surface calls (stubs only)
+- [x] Looper, frame callback, sensors, hardware buffers, media format keys
+- [ ] `libmediandk`: calls answer `ENOSYS`, so video has no path
 - [ ] IL2CPP bring-up: entry points found, but no Java layer or application context yet
 - [x] Pointer capture and relative mouse as Android motion events
 - [x] Key events as Android key codes, driven by the bindings
 - [x] x86-64 translator route (bifrost-emu)
 - [ ] ARM64 host launch (loader maps and relocates; execution untested)
-- [ ] Texture and model viewer inside the app (export tool only)
+- [x] Texture and model viewer inside the app
 
 ## Credits
 

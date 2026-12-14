@@ -2,4 +2,4 @@
 
 APP_ID = "io.github.uzairdeveloper223.LacLinux"
 APP_NAME = "LAC Linux"
-VERSION = "0.2.0"
+VERSION = "0.3.0"

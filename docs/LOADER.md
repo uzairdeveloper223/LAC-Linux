@@ -53,8 +53,11 @@ x86-64 host, libraries from `com.MA.LAC` version 65:
 | library | relocations applied | unresolved |
 | --- | --- | --- |
 | libmain.so | 9 relative, 12 jump slot | 0 |
-| libunity.so | 53 428 relative, 566 jump, 54 glob, 181 other | 52 |
-| libil2cpp.so | 302 254 relative, 590 jump, 164 glob, 1 813 other | 3 |
+| libunity.so | 53 428 relative, 600 jump, 69 glob, 181 other | 3 |
+| libil2cpp.so | 302 254 relative, 592 jump, 164 glob, 1 813 other | 1 |
+
+The two names left are `__sF` (bionic's stdio array) and one C++ thread
+safe static guard inside libunity.
 
 `assets/bin/Data/data.unity3d` and `global-metadata.dat` are read from the
 APK in the same run.
@@ -66,8 +69,8 @@ APK in the same run.
   points, but a real `JavaVM` and Android framework objects are still needed
   before Unity accepts `JNI_OnLoad`.
 - `libmediandk`: every call answers `ENOSYS`. Video playback has no path yet.
-- NDK surface calls that `libunity.so` imports and this version does not yet
-  answer: `AChoreographer_*`, `AHardwareBuffer_*`, `ALooper_*`,
-  `AInputQueue_*`, `ANativeWindow_*` beyond the failures listed above.
+- `ANativeWindow_*`, `AInputQueue_*` and `AImage*` answer with a failure stub;
+  `ALooper_*`, `AChoreographer_*`, `AHardwareBuffer_*` and `ASensor*` are
+  implemented in `lac_ndk.c` (the frame callback runs its own 60 Hz thread).
 - The Unity asset manager expects a Java object; this build hands the engine
   a C asset reader instead, so a Java shim layer is the next step.

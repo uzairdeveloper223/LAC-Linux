@@ -116,6 +116,7 @@ typedef struct { const char *name; void *fn; } shim_entry;
 
 /* Implemented in lac_android.c */
 void *lac_egl_symbol(const char *name);
+void *lac_ndk_symbol(const char *name);
 void *lac_asset_open(const char *name, long *length);
 void *lac_mediandk_symbol(const char *name);
 
@@ -176,6 +177,18 @@ void *lac_shim_lookup(const char *name) {
     if (strncmp(name, "AMedia", 6) == 0 || strncmp(name, "AImage", 6) == 0)
         return lac_mediandk_symbol(name);
     if (strncmp(name, "ANativeWindow", 13) == 0) return lac_mediandk_symbol(name);
+    if (strncmp(name, "ALooper", 7) == 0 || strncmp(name, "AChoreographer", 14) == 0
+        || strncmp(name, "AHardwareBuffer", 15) == 0 || strncmp(name, "ASensor", 7) == 0
+        || strncmp(name, "AMEDIAFORMAT_KEY", 16) == 0) {
+        void *ndk = lac_ndk_symbol(name);
+        if (ndk) return ndk;
+    }
+    if (!strcmp(name, "__android_log_buf_write") || !strcmp(name, "android_set_abort_message")
+        || !strcmp(name, "__assert2") || !strcmp(name, "__FD_ISSET_chk")
+        || !strcmp(name, "__system_property_find") || !strcmp(name, "__system_property_read")) {
+        void *ndk = lac_ndk_symbol(name);
+        if (ndk) return ndk;
+    }
 
     void *host = lac_host_symbol(name);
     if (host) return host;

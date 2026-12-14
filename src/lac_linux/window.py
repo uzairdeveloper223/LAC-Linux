@@ -280,6 +280,14 @@ class GamePage(Adw.NavigationPage):
         self.status_row.add_suffix(self.stop_button)
         about.add(self.status_row)
 
+        assets_row = Adw.ActionRow(title="Textures and models",
+                                   subtitle="Look at the exported assets")
+        assets_button = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        assets_button.connect("clicked", self._on_assets)
+        assets_row.add_suffix(assets_button)
+        assets_row.set_activatable_widget(assets_button)
+        about.add(assets_row)
+
         log = processes.log_path(game.package)
         log_row = Adw.ActionRow(title="Session log")
         if log is not None:
@@ -544,6 +552,11 @@ class GamePage(Adw.NavigationPage):
             f"{backend.name} cannot run this build yet.",
             backend.reason,
         )
+
+    def _on_assets(self, _button) -> None:
+        from .viewer import AssetsPage
+
+        self.window.nav.push(AssetsPage(self.game))
 
     def _poll_process(self) -> bool:
         """Show whether the game runs, refreshed every couple of seconds."""
