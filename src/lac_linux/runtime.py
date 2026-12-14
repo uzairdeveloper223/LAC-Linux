@@ -160,6 +160,14 @@ def launch_env(backend: Backend, game: Game | None = None) -> dict[str, str]:
 
 def prepare(backend: Backend, game: Game) -> str:
     """Work to do before launching. Returns a short status line."""
+    if backend.id == "native":
+        from .library import extract_libs
+
+        folder = extract_libs(game)
+        if folder is None:
+            return "No base APK to read libraries from; extract the game files first."
+        count = len(list(folder.glob("*.so")))
+        return f"{count} libraries unpacked for the native loader."
     if backend.id == "translator":
         results = storage.place_obbs(game)
         if not results:
@@ -171,7 +179,16 @@ def prepare(backend: Backend, game: Game) -> str:
 
 def launch_command(backend: Backend, game: Game) -> list[str] | None:
     if backend.id == "native" and backend.available:
-        return [native_binary(), "--package", game.package, "--source", game.source]
+        from .library import extract_libs
+
+        folder = extract_libs(game)
+        apk = package_file(game)
+        if folder is None or not apk:
+            return None
+        command = [native_binary(), "--apk", apk, "--libdir", str(folder)]
+        if host_abi() == "arm64":
+            command.append("--jni")
+        return command
     if backend.id == "translator" and backend.available:
         emulator = asgard_binary() if storage.bifrost_obb_dir(game.package).parent.parent.parent.parent.parent.parent.is_dir() else ""
         command = ([emulator, "run", game.package] if emulator

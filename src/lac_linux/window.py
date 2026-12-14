@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 from pathlib import Path
 
 import gi
@@ -14,12 +15,29 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import APP_NAME, VERSION  # noqa: E402
-from . import inputmap, runtime, setup, storage  # noqa: E402
+from . import inputmap, processes, runtime, setup, storage  # noqa: E402
 from .library import Game, extract_payload, human_size, inspect_xapk, load_library  # noqa: E402
 
 
 def make_badge(text: str) -> Gtk.Label:
     return Gtk.Label(label=text, css_classes=["badge"], valign=Gtk.Align.CENTER)
+
+
+def describe_age(seconds: int) -> str:
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        minutes = seconds // 60
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    if seconds < 86400:
+        hours = seconds // 3600
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    days = seconds // 86400
+    return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+def open_path(path: Path) -> None:
+    Gio.AppInfo.launch_default_for_uri(path.as_uri(), None)
 
 
 class KeyDialog(Gtk.Window):
@@ -161,6 +179,10 @@ class GamePage(Adw.NavigationPage):
         self.game.game_input = inputmap.merged(game.game_input)
         self.game.settings = inputmap.settings_merged(game.settings)
         self.bind_labels: dict[tuple[str, str], Gtk.Label] = {}
+        self.launch_button: Gtk.Button | None = None
+        self.status_row: Adw.ActionRow | None = None
+        self.stop_button: Gtk.Button | None = None
+        self._poll_source = 0
 
         header = Gtk.HeaderBar()
         header.set_title_widget(Adw.WindowTitle(title=game.name, subtitle=f"Version {game.version}"))
@@ -186,6 +208,8 @@ class GamePage(Adw.NavigationPage):
         self.toasts.set_child(self._build_body())
         outer.append(self.toasts)
         self.set_child(outer)
+        self._poll_source = GLib.timeout_add_seconds(2, self._poll_process)
+        self.connect("destroy", self._stop_polling)
 
     # -- body -------------------------------------------------------------
 
@@ -220,6 +244,7 @@ class GamePage(Adw.NavigationPage):
         launch = Gtk.Button(label="Launch", css_classes=["suggested-action", "pill"],
                             halign=Gtk.Align.START, margin_top=6)
         launch.connect("clicked", self._on_launch)
+        self.launch_button = launch
 
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER)
         text.append(title)
@@ -245,6 +270,28 @@ class GamePage(Adw.NavigationPage):
         about.add(self._info_row("Library ABIs", ", ".join(game.abis) or "none"))
         about.add(self._info_row("Download size", human_size(game.size)))
         about.add(self._info_row("Source", Path(game.source).name or "missing"))
+
+        self.status_row = Adw.ActionRow(title="Game process",
+                                        subtitle=processes.describe(game.package))
+        self.stop_button = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER)
+        self.stop_button.add_css_class("destructive-action")
+        self.stop_button.connect("clicked", self._on_stop)
+        self.stop_button.set_visible(processes.is_running(game.package))
+        self.status_row.add_suffix(self.stop_button)
+        about.add(self.status_row)
+
+        log = processes.log_path(game.package)
+        log_row = Adw.ActionRow(title="Session log")
+        if log is not None:
+            age = max(0, int(time.time() - log.stat().st_mtime))
+            log_row.set_subtitle(f"Last written {describe_age(age)}")
+            open_button = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+            open_button.connect("clicked", lambda _b: open_path(log))
+            log_row.add_suffix(open_button)
+            log_row.set_activatable_widget(open_button)
+        else:
+            log_row.set_subtitle("No session yet")
+        about.add(log_row)
         files_row = Adw.ActionRow(title="Game files",
                                    subtitle="Extract the APK and OBB from the XAPK")
         extract = Gtk.Button(label="Extract", valign=Gtk.Align.CENTER)
@@ -473,6 +520,12 @@ class GamePage(Adw.NavigationPage):
 
     def _on_launch(self, _button) -> None:
         game = self.game
+        running = processes.find(game.package)
+        if running:
+            self.toasts.add_toast(Adw.Toast(
+                title=f"The game is already running (PID {running[0].pid})"))
+            self._poll_process()
+            return
         backend = runtime.recommend(game)
         cmd = runtime.launch_command(backend, game)
         if cmd:
@@ -491,6 +544,42 @@ class GamePage(Adw.NavigationPage):
             f"{backend.name} cannot run this build yet.",
             backend.reason,
         )
+
+    def _poll_process(self) -> bool:
+        """Show whether the game runs, refreshed every couple of seconds."""
+        items = processes.find(self.game.package)
+        running = bool(items)
+        if self.status_row is not None:
+            self.status_row.set_subtitle(processes.describe(self.game.package, items))
+        if self.stop_button is not None:
+            self.stop_button.set_visible(running)
+        if self.launch_button is not None:
+            self.launch_button.set_label("Running" if running else "Launch")
+            self.launch_button.set_sensitive(not running)
+        return True
+
+    def _stop_polling(self, *_args) -> None:
+        if self._poll_source:
+            GLib.source_remove(self._poll_source)
+            self._poll_source = 0
+
+    def _on_stop(self, _button) -> None:
+        self.stop_button.set_sensitive(False)
+        package = self.game.package
+        page = self
+
+        def work() -> None:
+            count = processes.stop(package)
+            GLib.idle_add(page._after_stop, count)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _after_stop(self, count: int) -> None:
+        if self.stop_button is not None:
+            self.stop_button.set_sensitive(True)
+        self.toasts.add_toast(Adw.Toast(
+            title="Game stopped" if count else "The game is not running"))
+        self._poll_process()
 
     def _show_blocked(self, heading: str, detail: str) -> None:
         host = runtime.host_abi()
@@ -580,8 +669,12 @@ class LibraryPage(Adw.NavigationPage):
 
         name = Gtk.Label(label=game.name, xalign=0, css_classes=["card-name"])
         name.set_ellipsize(3)
+        parts = ["Android", game.version, ", ".join(game.abis)]
+        running = processes.find(game.package)
+        if running:
+            parts.append("Running")
         subtitle = Gtk.Label(
-            label=f"Android · {game.version} · {', '.join(game.abis)}",
+            label=" · ".join(part for part in parts if part),
             xalign=0, css_classes=["muted"], ellipsize=3,
         )
         box.append(name)

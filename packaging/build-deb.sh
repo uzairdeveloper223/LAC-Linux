@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-0.1.1}"
+VERSION="${VERSION:-0.2.0}"
 ARCH="$(dpkg --print-architecture)"
 PKG="lac-linux"
 STAGE="$ROOT/build/deb/${PKG}"
@@ -25,6 +25,13 @@ find "$STAGE/usr/lib/${PKG}" -name '*.pyc' -delete
 cp packaging/lac-linux.sh "$STAGE/usr/bin/lac-linux"
 cp packaging/lac-assets "$STAGE/usr/bin/lac-assets"
 cp packaging/lac-keys "$STAGE/usr/bin/lac-keys"
+
+# The native loader is small; build it when a C compiler is present.
+if make -C runtime -s >/dev/null 2>&1; then
+  install -Dm755 runtime/lac-runtime "$STAGE/usr/bin/lac-runtime"
+else
+  echo "warning: lac-runtime was not built (needs gcc and zlib1g-dev)" >&2
+fi
 cp packaging/io.github.uzairdeveloper223.LacLinux.desktop "$STAGE/usr/share/applications/"
 cp packaging/io.github.uzairdeveloper223.LacLinux.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/"
 for size in 48 128 256; do
@@ -45,7 +52,7 @@ Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Uzair Mughal <contact@uzair.is-a.dev>
 Homepage: https://github.com/uzairdeveloper223/LAC-Linux
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adwaita-1 (>= 1.4)
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adwaita-1 (>= 1.4), zlib1g
 Suggests: waydroid
 Description: GTK client for Los Angeles Crimes on Linux
  A GTK4 and libadwaita app that keeps your Android games in a library,

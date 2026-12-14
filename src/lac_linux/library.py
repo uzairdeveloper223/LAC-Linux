@@ -215,6 +215,47 @@ def extract_payload(game: Game, progress=None) -> dict[str, list[Path]]:
     return written
 
 
+def base_apk(game: Game) -> Path | None:
+    """The APK that carries the native libraries and assets."""
+    files = game.dir / "files"
+    if not files.is_dir():
+        return None
+    candidates = sorted(files.glob("*.apk"), key=lambda path: (len(path.stem), path.name))
+    return candidates[0] if candidates else None
+
+
+def extract_libs(game: Game, abi: str | None = None) -> Path | None:
+    """Unpack the game's native libraries out of the base APK.
+
+    The native loader needs plain files, not entries in a zip. The ABI picks
+    the folder; arm64-v8a is preferred because it is the newer build.
+    """
+    apk = base_apk(game)
+    if apk is None:
+        return None
+    # The library records the ABI as arm64 or arm; an APK names the folder
+    # arm64-v8a or armeabi-v7a.
+    folders = {"arm64": "arm64-v8a", "arm64-v8a": "arm64-v8a",
+               "arm": "armeabi-v7a", "armeabi-v7a": "armeabi-v7a",
+               "x86_64": "x86_64", "x86": "x86"}
+    wanted = abi or next((a for a in game.abis if a in ("arm64", "arm64-v8a")),
+                         game.abis[0] if game.abis else "arm64")
+    preferred = folders.get(wanted, wanted)
+    target = game.dir / "libs" / preferred
+    target.mkdir(parents=True, exist_ok=True)
+    prefix = f"lib/{preferred}/"
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith(prefix) or not info.filename.endswith(".so"):
+                continue
+            dest = target / Path(info.filename).name
+            if dest.is_file() and dest.stat().st_size == info.file_size:
+                continue
+            with archive.open(info) as fsrc, open(dest, "wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst, 4 * 1024 * 1024)
+    return target
+
+
 def human_size(num: int) -> str:
     value = float(num)
     for unit in ("B", "KB", "MB", "GB"):

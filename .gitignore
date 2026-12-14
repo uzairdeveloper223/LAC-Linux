@@ -13,3 +13,7 @@ __pycache__/
 .freebuff/
 build/
 dist/
+
+# Native loader build output
+runtime/*.o
+runtime/lac-runtime

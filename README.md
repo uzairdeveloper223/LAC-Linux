@@ -100,7 +100,7 @@ engine, then adds the game.
 
 ```bash
 ./packaging/build-deb.sh
-sudo apt install ./build/lac-linux_0.1.1_amd64.deb
+sudo apt install ./build/lac-linux_0.2.0_amd64.deb
 ```
 
 The package installs `lac-linux` and `lac-assets`. No Flatpak, no Snap.
@@ -210,6 +210,35 @@ PYTHONPATH=src python3 -m lac_linux.keys
 PYTHONPATH=src python3 -m lac_linux.input_events
 ```
 
+## Process status
+
+While a game page is open, the app checks every two seconds whether the game
+is running. It reads `/proc` and looks for the package name in the process
+arguments, so it catches asgard's Android process as well as the emulator
+that hosts it. A zombie is not a running game, and the app never counts
+itself.
+
+The Game group shows `Not running`, or `Running · PID · memory · CPU`. When
+the game runs, Launch turns into a disabled `Running` button and a Stop
+button appears. Stop sends `SIGTERM`, waits eight seconds, then sends
+`SIGKILL`. The `Session log` row opens the newest bifrost-emu `stdout.log`
+and says when it was last written. The game cards in the library also say
+`Running` for a live game.
+
+## Native loader
+
+The `runtime/` folder is a small C loader for the game's AArch64 libraries.
+It maps the segments, applies the relocations, resolves imports against
+Android shims, reads assets from the APK, and finds `JNI_OnLoad` and
+`il2cpp_init`. `docs/LOADER.md` has the commands, the measured numbers and
+the list of what is still missing (execution on x86-64, media, and a Java
+layer for Unity's asset manager).
+
+On this machine, with the real files, it applies 53 428 relocations to
+`libunity.so` and 302 254 to `libil2cpp.so`, leaves 55 imports unresolved,
+and reads `data.unity3d` from the APK. On an ARM64 machine the same loader
+can call `JNI_OnLoad`; that path has no test here.
+
 ## Tools
 
 Inspect the native libraries and get the loader's work list:
@@ -258,12 +287,15 @@ pieces once you know their names (`search` finds them).
 - [x] Android-shaped storage, OBB placement, path map
 - [x] ELF import report, asset extraction (textures, meshes, whole prefabs)
 - [x] Debian package
-- [ ] bionic ELF loader and Android shims (`libandroid`, `libEGL`, `libmediandk`)
-- [ ] IL2CPP runtime bring-up: `JNI_OnLoad`, asset manager, application context
-- [ ] Pointer capture and relative mouse as Android motion events
-- [ ] Key events as Android key codes, driven by the bindings
-- [ ] ARM64 host support, then an x86-64 translator route
-- [ ] Texture and model viewer inside the app
+- [x] ELF loader for AArch64: segments, relocations, symbol resolution
+- [x] Shims: `liblog`, `libandroid` assets (real APK reading), `libEGL` to the host
+- [ ] `libmediandk` and the remaining NDK surface calls (stubs only)
+- [ ] IL2CPP bring-up: entry points found, but no Java layer or application context yet
+- [x] Pointer capture and relative mouse as Android motion events
+- [x] Key events as Android key codes, driven by the bindings
+- [x] x86-64 translator route (bifrost-emu)
+- [ ] ARM64 host launch (loader maps and relocates; execution untested)
+- [ ] Texture and model viewer inside the app (export tool only)
 
 ## Credits
 
