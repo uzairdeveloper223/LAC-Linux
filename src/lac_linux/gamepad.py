@@ -1,14 +1,19 @@
-"""A virtual gamepad so mouse and keyboard can drive the game.
+"""A virtual gamepad and a captured pointer for the game.
 
-The game's InputManager has a real pad layout: left stick on axes 0 and 1,
-right stick on 2 and 3, d-pad on 4 and 5, L2 and R2 on 6 and 7, and the
-PlayStation buttons. bifrost-emu turns the host mouse into a touchscreen
-finger, so the game's own "Mouse X" axis never moves. A virtual pad does
-move it, because Android gets a controller instead of a touch.
+Why a pad: bifrost-emu gives Android a touchscreen, so the host pointer
+arrives as a finger. The game's InputManager has a Mouse X axis, but it never
+moves, because no mouse reaches Android. The same InputManager has the full
+PlayStation layout (Ps4_RH, Ps4_RV, d-pad, L2, R2 and the buttons), so a
+controller does reach the game. This module makes a uinput DualShock 4 and
+feeds it: mouse motion is the right stick, the left button fires (R2), and the
+right button turns aim on and off (L2).
 
-This module makes a uinput device ("Wireless Controller") and feeds it:
-mouse motion becomes right-stick deflection, the left button is R2 (fire)
-and the right button is L2 (aim, held while pressed).
+Why a capture: the pad alone does not stop the emulator from reading the
+desktop pointer. While the player is in a world scene, this process grabs the
+X pointer and also takes every XInput2 pointer device away from the other
+clients, so the game receives no touch drags and no accidental taps. Press F9
+or the middle button to let go; the pad keeps working on foot, and the pointer
+is free for menus, the phone and the editor.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import glob
+import json
+import math
 import os
 import signal
 import struct
@@ -36,6 +43,7 @@ BTN_TL, BTN_TR, BTN_TL2, BTN_TR2 = 0x136, 0x137, 0x138, 0x139
 BTN_SELECT, BTN_START, BTN_MODE = 0x13A, 0x13B, 0x13C
 BTN_THUMBL, BTN_THUMBR = 0x13D, 0x13E
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+KEY_ESC, KEY_F9 = 1, 67
 
 BUS_USB = 0x03
 UI_SET_EVBIT = 0x40045564
@@ -43,10 +51,11 @@ UI_SET_KEYBIT = 0x40045565
 UI_SET_ABSBIT = 0x40045567
 UI_DEV_CREATE = 0x5501
 UI_DEV_DESTROY = 0x5502
-EVIOCGNAME = 0x80004506
 
 DEVICE_NAME = "Wireless Controller"
 VENDOR, PRODUCT = 0x054C, 0x05C4  # Sony, DualShock 4
+
+TOGGLE_KEY = KEY_F9
 
 
 class UInputUserDev(ctypes.Structure):
@@ -77,6 +86,8 @@ class VirtualPad:
         self.fd = -1
         self.path: Path | None = None
         self.stick = [0.0, 0.0]
+        self.fired = False
+        self.aiming = False
 
     def open(self) -> None:
         self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
@@ -99,16 +110,15 @@ class VirtualPad:
         for axis in (ABS_HAT0X, ABS_HAT0Y):
             device.absmax[axis] = 1
             device.absmin[axis] = -1
-        for axis in self.AXES:
-            if axis in (ABS_Z, ABS_RZ):
-                device.absmin[axis] = 0
-                device.absmax[axis] = 255
+        for axis in (ABS_Z, ABS_RZ):
+            device.absmin[axis] = 0
+            device.absmax[axis] = 255
         os.write(self.fd, bytes(device))
         fcntl.ioctl(self.fd, UI_DEV_CREATE)
         self.path = self._find()
 
     def _find(self) -> Path | None:
-        for _ in range(20):
+        for _ in range(40):
             for sysname in glob.glob("/sys/class/input/event*/device/name"):
                 try:
                     if Path(sysname).read_text().strip() != self.name:
@@ -118,7 +128,7 @@ class VirtualPad:
                 node = Path("/dev/input") / Path(sysname).parent.parent.name
                 if node.exists():
                     return node
-            time.sleep(0.05)
+            time.sleep(0.025)
         return None
 
     def _emit(self, kind: int, code: int, value: int) -> None:
@@ -126,7 +136,10 @@ class VirtualPad:
             return
         now = time.time()
         packed = struct.pack("llHHi", int(now), int((now % 1) * 1_000_000), kind, code, value)
-        os.write(self.fd, packed)
+        try:
+            os.write(self.fd, packed)
+        except OSError:
+            pass
 
     def sync(self) -> None:
         self._emit(EV_SYN, SYN_REPORT, 0)
@@ -146,9 +159,32 @@ class VirtualPad:
         self.axis(ABS_RY, int(max(-1.0, min(1.0, y)) * 32767))
         self.sync()
 
+    def fire(self, down: bool) -> None:
+        if down == self.fired:
+            return
+        self.fired = down
+        self.button(BTN_TR, down)
+        self.trigger(ABS_RZ, 255 if down else 0)
+        self.sync()
+
+    def aim(self, down: bool) -> None:
+        if down == self.aiming:
+            return
+        self.aiming = down
+        self.button(BTN_TL, down)
+        self.trigger(ABS_Z, 255 if down else 0)
+        self.sync()
+
+    def neutral(self) -> None:
+        """Centre the stick and let go of both triggers."""
+        self.fire(False)
+        self.aim(False)
+        self.right_stick(0.0, 0.0)
+
     def close(self) -> None:
         if self.fd >= 0:
             try:
+                self.neutral()
                 fcntl.ioctl(self.fd, UI_DEV_DESTROY)
             finally:
                 os.close(self.fd)
@@ -159,92 +195,194 @@ class VirtualPad:
 
 def _device_name(path: Path) -> str:
     try:
-        with open(path / "device" / "name") as handle:
-            return handle.read().strip()
+        return (path / "device" / "name").read_text().strip()
     except OSError:
         return ""
 
 
-def _has_relative_axes(path: Path) -> bool:
+def _capability(path: Path, kind: str) -> int:
     try:
-        caps = (path / "device" / "capabilities" / "rel").read_text().strip()
-        mask = int(caps, 16) if caps else 0
-    except (OSError, ValueError):
-        return False
-    return bool(mask & (1 << REL_X)) and bool(mask & (1 << REL_Y))
+        text = (path / "device" / "capabilities" / kind).read_text().strip()
+    except OSError:
+        return 0
+    total = 0
+    for index, word in enumerate(text.split()):
+        try:
+            total |= int(word, 16) << (64 * index)
+        except ValueError:
+            continue
+    return total
 
 
 def mouse_devices() -> list[tuple[Path, str]]:
     """Event nodes that report relative motion, best first."""
     found: list[tuple[Path, str]] = []
-    for sysdir in glob.glob("/sys/class/input/event*"):
-        if not _has_relative_axes(Path(sysdir)):
+    for sysdir in sorted(glob.glob("/sys/class/input/event*")):
+        path = Path(sysdir)
+        caps = _capability(path, "rel")
+        if not (caps & (1 << REL_X)) or not (caps & (1 << REL_Y)):
             continue
-        name = _device_name(Path(sysdir))
-        if name == DEVICE_NAME:
-            continue
-        node = Path("/dev/input") / Path(sysdir).name
+        name = _device_name(path)
+        node = Path("/dev/input") / path.name
         if node.exists():
             found.append((node, name))
-    found.sort(key=lambda item: 0 if "mouse" in item[1].lower() else 1)
+    found.sort(key=lambda item: (0 if "mouse" in item[1].lower() else 1, item[0].name))
     return found
+
+
+def keyboard_devices() -> list[tuple[Path, str]]:
+    """Event nodes that report key presses, with the ones that have F9 first."""
+    found: list[tuple[int, Path, str]] = []
+    for sysdir in sorted(glob.glob("/sys/class/input/event*")):
+        path = Path(sysdir)
+        caps = _capability(path, "key")
+        if not (caps >> 30) & 1:
+            continue  # no KEY_A: not a keyboard
+        node = Path("/dev/input") / path.name
+        if node.exists():
+            found.append((0 if (caps >> TOGGLE_KEY) & 1 else 1, node, _device_name(path)))
+    found.sort(key=lambda item: item[0])
+    return [(node, name) for _rank, node, name in found]
 
 
 @dataclass
 class MouseState:
-    last_x: int
-    last_y: int
-    motion_at: float
+    dx: int = 0
+    dy: int = 0
+    left: bool = False
+    right: bool = False
+    middle: bool = False
+    wheel: int = 0
 
 
-class MouseReader:
-    """Reads relative motion from a mouse node without a library."""
+class EventReader:
+    """Reads evdev events from one node without a library.
+
+    The node is reopened when the kernel reports a fault, and a new node is
+    picked when the device is gone (an unplugged mouse, a sleeping pad), so
+    the helper does not go deaf halfway through a game.
+    """
 
     def __init__(self, node: Path):
         self.node = node
         self.fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
 
-    def read(self) -> tuple[int, int, bool, bool]:
-        dx = dy = 0
-        left = right = False
+    def _new_node(self) -> Path | None:
+        return self.node if self.node.exists() else None
+
+    def _reopen(self) -> None:
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+        node = self._new_node()
+        if node is None:
+            return
+        try:
+            self.fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            self.node = node
+        except OSError:
+            pass
+
+    def events(self) -> list[tuple[int, int, int]]:
+        out: list[tuple[int, int, int]] = []
         while True:
             try:
-                data = os.read(self.fd, 24 * 32)
+                data = os.read(self.fd, 24 * 64)
             except BlockingIOError:
+                break
+            except OSError:
+                self._reopen()
                 break
             if not data:
                 break
             for offset in range(0, len(data) - 23, 24):
                 _sec, _usec, kind, code, value = struct.unpack_from("llHHi", data, offset)
-                if kind == EV_REL:
-                    if code == REL_X:
-                        dx += value
-                    elif code == REL_Y:
-                        dy += value
-                elif kind == EV_KEY:
-                    if code == BTN_LEFT:
-                        left = value != 0
-                    elif code == BTN_RIGHT:
-                        right = value != 0
-        return dx, dy, left, right
+                out.append((kind, code, value))
+        return out
 
     def close(self) -> None:
-        os.close(self.fd)
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
 
+
+class MouseReader(EventReader):
+    """Turns relative motion and buttons into one state per poll."""
+
+    def __init__(self, node: Path):
+        super().__init__(node)
+        self.left = self.right = self.middle = False
+        self.last = MouseState()
+
+    def _new_node(self) -> Path | None:
+        if self.node.exists():
+            return self.node
+        nodes = mouse_devices()
+        return nodes[0][0] if nodes else None
+
+    def poll(self) -> MouseState:
+        state = MouseState()
+        for kind, code, value in self.events():
+            if kind == EV_REL:
+                if code == REL_X:
+                    state.dx += value
+                elif code == REL_Y:
+                    state.dy += value
+                elif code == REL_WHEEL:
+                    state.wheel += value
+            elif kind == EV_KEY:
+                if code == BTN_LEFT:
+                    self.left = value != 0
+                elif code == BTN_RIGHT:
+                    self.right = value != 0
+                elif code == BTN_MIDDLE:
+                    self.middle = value != 0
+        state.left, state.right, state.middle = self.left, self.right, self.middle
+        self.last = state
+        return state
+
+
+class KeyboardReader:
+    """Key presses from every keyboard, used only for the capture hotkey."""
+
+    def __init__(self, nodes: list[Path]):
+        self.readers: list[EventReader] = []
+        for node in nodes[:4]:
+            try:
+                self.readers.append(EventReader(node))
+            except OSError:
+                continue
+
+    def poll(self) -> set[int]:
+        down: set[int] = set()
+        for reader in self.readers:
+            for kind, code, value in reader.events():
+                if kind == EV_KEY and value == 1:
+                    down.add(code)
+        return down
+
+    def close(self) -> None:
+        for reader in self.readers:
+            reader.close()
+
+
+# --------------------------------------------------------------------- aiming
 
 class Aim:
-    """Turn mouse motion into right-stick deflection that decays to centre."""
+    """Turn mouse motion into right-stick deflection that eases to centre."""
 
-    def __init__(self, sensitivity: float = 1.0, decay: float = 0.80,
-                 invert_y: bool = False):
+    DECAY_PER_SECOND = 22.0
+
+    def __init__(self, sensitivity: float = 1.0, invert_y: bool = False):
         self.sensitivity = sensitivity
-        self.decay = decay
         self.invert_y = invert_y
         self.x = 0.0
         self.y = 0.0
 
     def add(self, dx: int, dy: int) -> tuple[float, float]:
-        scale = self.sensitivity / 12.0
+        scale = self.sensitivity / 8.0
         self.x += dx * scale
         self.y += dy * scale
         if self.invert_y:
@@ -253,15 +391,108 @@ class Aim:
         self.y = max(-1.0, min(1.0, self.y))
         return self.x, self.y
 
-    def tick(self) -> tuple[float, float]:
-        self.x *= self.decay
-        self.y *= self.decay
+    def tick(self, dt: float) -> tuple[float, float]:
+        factor = math.exp(-self.DECAY_PER_SECOND * max(0.0, min(0.1, dt)))
+        self.x *= factor
+        self.y *= factor
         if abs(self.x) < 0.01:
             self.x = 0.0
         if abs(self.y) < 0.01:
             self.y = 0.0
         return self.x, self.y
 
+    def reset(self) -> None:
+        self.x = self.y = 0.0
+
+
+# -------------------------------------------------------------------- capture
+
+class Capture:
+    """A grabbed pointer with an invisible cursor, tied to the game window."""
+
+    def __init__(self, verbose: bool = False):
+        self.verbose = verbose
+        self.x11 = None
+        self.window: int | None = None
+        self.rect: tuple[int, int, int, int] | None = None
+        self.grabbed = False
+        self.reason = ""
+        self.held = 0
+        try:
+            from . import x11 as x11_module
+
+            self.x11 = x11_module.X11()
+        except (OSError, AttributeError, ValueError) as exc:
+            self.reason = f"no X display: {exc}"
+        self.last_look = 0.0
+
+    def _say(self, text: str) -> None:
+        if self.verbose:
+            print(text, flush=True)
+
+    def locate(self) -> bool:
+        if self.x11 is None:
+            return False
+        found = self.x11.find_game_window()
+        if found is None:
+            self.window, self.rect = None, None
+            return False
+        self.window, self.rect = found
+        return True
+
+    def inside(self, x: int, y: int) -> bool:
+        if self.rect is None:
+            return False
+        left, top, width, height = self.rect
+        return left <= x < left + width and top <= y < top + height
+
+    def begin(self) -> bool:
+        if self.x11 is None:
+            return False
+        if not self.locate():
+            self.reason = "game window not found"
+            return False
+        if not self.x11.grab(self.window):
+            self.reason = "the X server refused the grab"
+            return False
+        self.grabbed = True
+        self.held = self.x11.hold_pointer()
+        self.reason = "captured"
+        self.recentre(force=True)
+        self._say(f"captured pointer in window 0x{self.window:x} {self.rect}, "
+                  f"{self.held} pointer device(s) held")
+        return True
+
+    def recentre(self, force: bool = False) -> None:
+        """Keep the hidden pointer near the middle of the game window."""
+        if not self.grabbed or self.rect is None or self.x11 is None:
+            return
+        now = time.monotonic()
+        if not force and now - self.last_look < 0.15:
+            return
+        self.last_look = now
+        x, y, _mask = self.x11.pointer()
+        left, top, width, height = self.rect
+        centre = (left + width // 2, top + height // 2)
+        if force or abs(x - centre[0]) > width // 4 or abs(y - centre[1]) > height // 4:
+            self.x11.warp(*centre)
+
+    def end(self) -> None:
+        if self.grabbed and self.x11 is not None:
+            self.x11.let_go_pointer()
+            self.held = 0
+            self.x11.release()
+            self._say("released the pointer")
+        self.grabbed = False
+
+    def close(self) -> None:
+        self.end()
+        if self.x11 is not None:
+            self.x11.close()
+            self.x11 = None
+
+
+# ----------------------------------------------------------------- processes
 
 def follow_package(package: str) -> bool:
     from . import processes
@@ -269,17 +500,70 @@ def follow_package(package: str) -> bool:
     return bool(processes.find(package))
 
 
-def serve(pad: VirtualPad, reader: MouseReader, aim: Aim, package: str | None,
-          verbose: bool = False, grace: float = 0.0) -> None:
-    """Feed the pad until the game stops.
+def status_dir() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/lac-linux-{os.getuid()}"
+    path = Path(base)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        path = Path(f"/tmp/lac-linux-{os.getuid()}")
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def write_json(path: Path | None, data: dict) -> None:
+    """Write a small status file. The UI reads it; a failure is not fatal."""
+    if path is None:
+        return
+    temp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        temp.write_text(json.dumps(data, sort_keys=True))
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def take_lock() -> object | None:
+    """One pad at a time. A second helper would make a second controller."""
+    path = status_dir() / "pad.lock"
+    try:
+        handle = open(path, "w")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+# ------------------------------------------------------------------ main loop
+
+def serve(pad: VirtualPad, mouse: MouseReader, keys: KeyboardReader | None,
+          aim: Aim, package: str | None, verbose: bool = False, grace: float = 0.0,
+          auto_capture: bool = True, status_file: Path | None = None,
+          capture: Capture | None = None) -> None:
+    """Feed the pad and own the pointer until the game or this helper stops.
 
     The pad is made before the game starts so the emulator sees it when it
-    looks for controllers. ``grace`` is how long it may wait for the game to
-    appear before it gives up.
+    looks for controllers, and ``grace`` is how long it may wait for the game.
     """
+    from . import gamestate
+
+    follower = gamestate.Follower(package) if package else None
+    capture = capture or Capture(verbose)
     running = True
     deadline = time.monotonic() + grace
     seen_game = not package
+    mode = "game" if not follower else "unknown"
+    playing = not follower
+    scene = ""
+    reason = "no game state yet"
+    auto = auto_capture
+    started = time.time()
 
     def stop(*_args):
         nonlocal running
@@ -287,42 +571,161 @@ def serve(pad: VirtualPad, reader: MouseReader, aim: Aim, package: str | None,
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
-    held_left = held_right = False
-    last_tick = time.monotonic()
-    while running:
-        dx, dy, left, right = reader.read()
-        if dx or dy:
-            aim.add(dx, dy)
-            if verbose:
-                print(f"mouse {dx:+d} {dy:+d} -> stick {aim.x:+.2f} {aim.y:+.2f}", flush=True)
-        if left != held_left:
-            held_left = left
-            pad.button(BTN_TR, left)
-            pad.trigger(ABS_RZ, 255 if left else 0)
-            if verbose:
-                print("fire", "down" if left else "up", flush=True)
-        if right != held_right:
-            held_right = right
-            pad.button(BTN_TL, right)
-            pad.trigger(ABS_Z, 255 if right else 0)
-            if verbose:
-                print("aim", "down" if right else "up", flush=True)
-        now = time.monotonic()
-        if now - last_tick >= 0.008:
-            last_tick = now
-            x, y = aim.tick()
-            pad.right_stick(x, y)
-        if package and not seen_game:
-            if follow_package(package):
-                seen_game = True
-            elif time.monotonic() > deadline:
-                print("the game did not start; stopping the pad", flush=True)
-                break
-        elif package and not follow_package(package):
-            print("game is not running; stopping the pad", flush=True)
-            break
-        time.sleep(0.002)
 
+    def write_status() -> None:
+        write_json(status_file, {
+            "pid": os.getpid(),
+            "started": started,
+            "game_running": seen_game,
+            "mode": mode,
+            "scene": scene,
+            "reason": reason,
+            "captured": capture.grabbed,
+            "held": capture.held,
+            "aiming": aiming,
+            "capture_note": capture.reason,
+            "auto": auto,
+            "pad": str(pad.path) if pad.path else "",
+            "mouse": str(mouse.node),
+            "x11": bool(capture.x11),
+        })
+
+    aiming = False
+
+    def release() -> None:
+        nonlocal auto, aiming
+        if capture.grabbed:
+            capture.end()
+        aiming = False
+        pad.neutral()
+        aim.reset()
+        write_status()
+
+    write_status()
+    last_emit = 0.0
+    retry_at = 0.0
+    last_poll = time.monotonic()
+    left_before = right_before = middle_before = False
+    stick_sent = (0.0, 0.0)
+    ticks = 0
+
+    try:
+        while running:
+            now = time.monotonic()
+            dt = now - last_poll
+            last_poll = now
+
+            state = mouse.poll()
+            pressed = keys.poll() if keys is not None else set()
+
+            if follower is not None:
+                info = follower.poll()
+                if info.mode != mode:
+                    mode, scene, reason = info.mode, info.scene, info.reason
+                    playing = mode == "game"
+                    auto = auto_capture
+                    if verbose:
+                        print(f"game state: {mode} ({reason})", flush=True)
+                    if mode != "game":
+                        release()
+            else:
+                seen_game = True
+
+            if TOGGLE_KEY in pressed:
+                if capture.grabbed:
+                    auto = False
+                    release()
+                    capture.reason = "released with F9"
+                    if verbose:
+                        print("F9: pointer freed", flush=True)
+                else:
+                    auto = True
+                    if not capture.begin():
+                        capture.reason = capture.reason or "could not capture"
+                    if verbose:
+                        print(f"F9: capture {'on' if capture.grabbed else 'off'}", flush=True)
+                write_status()
+
+            click = state.middle and not middle_before
+            left_pressed = state.left and not left_before
+            right_pressed = state.right and not right_before
+            left_before, right_before, middle_before = state.left, state.right, state.middle
+
+            if click and capture.grabbed:
+                auto = False
+                release()
+                capture.reason = "released with the middle button"
+                write_status()
+
+            # Capture on its own when the player really is in the world. The
+            # game window shows up a little after the scene loads, so retry.
+            if (auto and mode == "game" and not capture.grabbed and seen_game
+                    and now >= retry_at):
+                if not capture.begin():
+                    retry_at = now + 1.5
+                    write_status()
+
+            # A click inside the game window gets the mouse back after a release.
+            if (not capture.grabbed and mode == "game" and left_pressed
+                    and capture.x11 is not None):
+                x, y, _mask = capture.x11.pointer()
+                if capture.inside(x, y) and capture.begin():
+                    auto = True
+                    write_status()
+
+            # The pad carries every game action, whether or not the pointer is
+            # captured: a refused grab must not take the controls away.
+            if playing:
+                if state.dx or state.dy:
+                    if dt > 0.2:
+                        dt = 1 / 125
+                    aim.add(state.dx, state.dy)
+                if right_pressed:
+                    aiming = not aiming
+                pad.fire(state.left)
+                pad.aim(aiming)
+                if capture.grabbed:
+                    capture.recentre()
+            else:
+                aiming = False
+                if pad.fired or pad.aiming or stick_sent != (0.0, 0.0):
+                    pad.neutral()
+                    stick_sent = (0.0, 0.0)
+
+            now = time.monotonic()
+            if now - last_emit >= 0.008:
+                last_emit = now
+                x, y = aim.tick(dt)
+                if playing:
+                    if abs(x - stick_sent[0]) > 0.004 or abs(y - stick_sent[1]) > 0.004:
+                        pad.right_stick(x, y)
+                        stick_sent = (x, y)
+                elif stick_sent != (0.0, 0.0):
+                    pad.right_stick(0.0, 0.0)
+                    stick_sent = (0.0, 0.0)
+                ticks += 1
+                if ticks % 30 == 0:
+                    write_status()
+
+            if package and not seen_game:
+                if follow_package(package):
+                    seen_game = True
+                    if verbose:
+                        print("game is running", flush=True)
+                elif time.monotonic() > deadline:
+                    print("the game did not start; stopping the pad", flush=True)
+                    break
+            elif package and not follow_package(package):
+                print("game is not running; stopping the pad", flush=True)
+                break
+            time.sleep(0.002)
+    finally:
+        release()
+        write_status()
+        capture.close()
+
+
+# --------------------------------------------------------------------- tests
 
 def self_test() -> int:
     """Make the pad, move it, read it back from the kernel, then remove it."""
@@ -336,7 +739,7 @@ def self_test() -> int:
     reader = None
     for _ in range(20):
         try:
-            reader = MouseReader(pad.path)
+            reader = EventReader(pad.path)
             break
         except PermissionError:
             time.sleep(0.05)
@@ -345,20 +748,13 @@ def self_test() -> int:
         pad.close()
         return 1
     pad.right_stick(0.5, -0.25)
-    pad.trigger(ABS_RZ, 200)
-    pad.button(BTN_TR, True)
+    pad.fire(True)
+    pad.aim(True)
     time.sleep(0.1)
-    seen = []
-    try:
-        data = os.read(reader.fd, 24 * 20)
-    except BlockingIOError:
-        data = b""
-    for offset in range(0, len(data) - 23, 24):
-        _s, _u, kind, code, value = struct.unpack_from("llHHi", data, offset)
-        seen.append((kind, code, value))
+    seen = reader.events()
     reader.close()
     pad.close()
-    print("events read back:", seen)
+    print("events read back:", len(seen))
     if not seen:
         return 1
     print("ok")
@@ -373,17 +769,21 @@ def main(argv: list[str]) -> int:
     grace = 0.0
     test = False
     device = ""
+    auto = True
+    ready_file: Path | None = None
+    status_file: Path | None = None
     args = list(argv)
     while args:
         arg = args.pop(0)
         if arg in ("-h", "--help"):
             print("usage: lac-gamepad [--sensitivity N] [--invert-y] [--verbose]\n"
                   "                   [--follow PACKAGE [--grace SECONDS]] [--device PATH]\n"
-                  "                   [--test]\n\n"
+                  "                   [--ready-file PATH] [--status-file PATH]\n"
+                  "                   [--no-auto-capture] [--test]\n\n"
                   "Creates a virtual DualShock 4. Mouse motion moves the right\n"
-                  "stick; the left button is R2 (fire) and the right button is L2\n"
-                  "(aim, held down). With --follow the pad stops when the package\n"
-                  "stops running.")
+                  "stick; the left button fires (R2) and the right button turns aim\n"
+                  "on and off (L2). In a game scene the pointer is captured in the\n"
+                  "game window; F9 or the middle button frees it.")
             return 0
         elif arg == "--sensitivity" and args:
             sensitivity = float(args.pop(0))
@@ -397,6 +797,12 @@ def main(argv: list[str]) -> int:
             grace = float(args.pop(0))
         elif arg == "--device" and args:
             device = args.pop(0)
+        elif arg == "--ready-file" and args:
+            ready_file = Path(args.pop(0))
+        elif arg == "--status-file" and args:
+            status_file = Path(args.pop(0))
+        elif arg == "--no-auto-capture":
+            auto = False
         elif arg == "--test":
             test = True
         else:
@@ -405,25 +811,46 @@ def main(argv: list[str]) -> int:
     if test:
         return self_test()
 
+    lock = take_lock()
+    if lock is None:
+        print("another virtual pad is already running", file=sys.stderr)
+        return 3
+
     nodes = [(Path(device), "given")] if device else mouse_devices()
     if not nodes:
         print("no mouse with relative motion was found", file=sys.stderr)
         return 1
     node, name = nodes[0]
-    print(f"mouse: {node} ({name})")
+    print(f"mouse: {node} ({name})", flush=True)
     pad = VirtualPad()
     pad.open()
     if pad.path is None:
         pad.close()
         print("the kernel did not create the pad", file=sys.stderr)
         return 1
-    print(f"gamepad: {pad.path}")
-    reader = MouseReader(node)
+    print(f"gamepad: {pad.path}", flush=True)
+
+    keyboard = None
+    keyboards = keyboard_devices()
+    if keyboards:
+        keyboard = KeyboardReader([node for node, _name in keyboards])
+        print(f"keyboard: {keyboards[0][0]} ({keyboards[0][1]})", flush=True)
+    mouse = MouseReader(node)
+    write_json(ready_file, {"pad": str(pad.path), "mouse": str(node), "pid": os.getpid()})
+    print("pad ready", flush=True)
     try:
-        serve(pad, reader, Aim(sensitivity, 0.80, invert), package or None, verbose, grace)
+        serve(pad, mouse, keyboard, Aim(sensitivity, invert), package or None, verbose,
+              grace, auto, status_file)
     finally:
-        reader.close()
+        mouse.close()
+        if keyboard is not None:
+            keyboard.close()
         pad.close()
+        write_json(ready_file, {"pad": "", "pid": os.getpid()})
+        try:
+            lock.close()
+        except OSError:
+            pass
     return 0
 
 
