@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Virtual DualShock 4 for mouse look. Mouse motion is the right stick;
+# the left button fires and the right button holds aim.
+set -euo pipefail
+exec python3 -c 'import sys; sys.path.insert(0, "/usr/lib/lac-linux/src"); from lac_linux.gamepad import main; raise SystemExit(main(sys.argv[1:]))' "$@"

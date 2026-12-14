@@ -58,6 +58,9 @@ def _proc(pid: int, package: str) -> GameProcess | None:
     # Our own window and helper scripts mention the package in their arguments.
     if pid == os.getpid() or "lac_linux" in cmdline or "lac-linux" in cmdline:
         return None
+    # A shell that started the emulator also carries the package name.
+    if name in {"bash", "sh", "dash", "zsh", "fish", "env"}:
+        return None
     if "bifrost" in cmdline and "asgard" not in cmdline and package not in name:
         # An installer or updater process is not the running game.
         return None

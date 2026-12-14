@@ -193,6 +193,28 @@ bifrost-emu's Wayland path crashes inside `eglInitialize` on this Mesa version.
 The X11 path renders. The app sets `SDL_VIDEODRIVER=x11` and `EGL_PLATFORM=x11`
 when a display is present for that reason.
 
+## Mouse look (virtual gamepad)
+
+bifrost-emu gives Android a touchscreen: the host mouse becomes a finger.
+The game's own `Mouse X` axis therefore never moves, while its keyboard
+bindings do work. The game's `InputManager` also has a full pad layout
+(`Ps4_RH`, `Ps4_RV`, d-pad, L2, R2 and the buttons), so the app makes a
+virtual DualShock 4 with `uinput` instead:
+
+- mouse motion becomes right-stick deflection, scaled by the new
+  **Look sensitivity (pad)** setting and back to centre when the mouse stops
+- left mouse button is R2 (fire, held while pressed)
+- right mouse button is L2 (aim, held for as long as you keep it down)
+- the pad is created before the emulator starts, so it sees a controller
+- it removes itself, and stops, when the game process ends
+
+The **Mouse** group on the game page has the switch, the sensitivity and a
+**Test** button that creates the pad, moves it and reads the events back
+from the kernel. Your user must be in the `input` group, because
+`/dev/uinput` is root-owned. On this machine `id -nG` shows `input`, the
+test returns `ok`, and the pad disappears when the game stops. I have not
+played the game with it yet, so the in-game aim is for you to check.
+
 ## Keys and events
 
 The game ships a Unity `InputManager` with 52 axes, so it already takes a
@@ -311,6 +333,7 @@ pieces once you know their names (`search` finds them).
 - [ ] `libmediandk`: calls answer `ENOSYS`, so video has no path
 - [ ] IL2CPP bring-up: entry points found, but no Java layer or application context yet
 - [x] Pointer capture and relative mouse as Android motion events
+- [x] Mouse look through a virtual gamepad (right stick, L2 aim, R2 fire)
 - [x] Key events as Android key codes, driven by the bindings
 - [x] x86-64 translator route (bifrost-emu)
 - [ ] ARM64 host launch (loader maps and relocates; execution untested)

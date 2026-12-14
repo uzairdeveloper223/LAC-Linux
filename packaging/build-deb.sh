@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-0.3.0}"
+VERSION="${VERSION:-0.4.0}"
 ARCH="$(dpkg --print-architecture)"
 PKG="lac-linux"
 STAGE="$ROOT/build/deb/${PKG}"
@@ -25,6 +25,7 @@ find "$STAGE/usr/lib/${PKG}" -name '*.pyc' -delete
 cp packaging/lac-linux.sh "$STAGE/usr/bin/lac-linux"
 cp packaging/lac-assets "$STAGE/usr/bin/lac-assets"
 cp packaging/lac-keys "$STAGE/usr/bin/lac-keys"
+cp packaging/lac-gamepad "$STAGE/usr/bin/lac-gamepad"
 
 # The native loader is small; build it when a C compiler is present.
 if make -C runtime -s >/dev/null 2>&1; then
@@ -39,7 +40,8 @@ for size in 48 128 256; do
     "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/io.github.uzairdeveloper223.LacLinux.png"
 done
 cp README.md LICENSE AUTHORS "$STAGE/usr/share/doc/${PKG}/"
-chmod +x "$STAGE/usr/bin/lac-linux" "$STAGE/usr/bin/lac-assets" "$STAGE/usr/bin/lac-keys"
+chmod +x "$STAGE/usr/bin/lac-linux" "$STAGE/usr/bin/lac-assets" "$STAGE/usr/bin/lac-keys" \
+  "$STAGE/usr/bin/lac-gamepad"
 
 INSTALLED_SIZE="$(du -sk "$STAGE" | cut -f1)"
 

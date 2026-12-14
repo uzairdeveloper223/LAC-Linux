@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -156,6 +157,30 @@ def launch_env(backend: Backend, game: Game | None = None) -> dict[str, str]:
         if resolution:
             env["BIFROST_ANDROID_RESOLUTION"] = resolution
     return env
+
+
+def gamepad_command(game: Game) -> tuple[list[str], dict[str, str]] | None:
+    """The virtual pad helper, when the setting asks for it.
+
+    bifrost-emu hands the game a touchscreen, so the game's mouse axis stays
+    still. The pad gives it a right stick instead. Only Linux input is used,
+    so the helper runs beside any backend.
+    """
+    from .inputmap import settings_merged
+
+    settings = settings_merged(game.settings)
+    if not settings.get("gamepad"):
+        return None
+    root = Path(__file__).resolve().parents[2]
+    args = ["--sensitivity", str(settings.get("gamepad_sensitivity", 1.0)),
+            "--follow", game.package, "--grace", "120"]
+    if settings.get("invert_y"):
+        args.append("--invert-y")
+    env = {}
+    source = root / "src"
+    if source.is_dir():
+        env["PYTHONPATH"] = str(source)
+    return [sys.executable, "-m", "lac_linux.gamepad", *args], env
 
 
 def prepare(backend: Backend, game: Game) -> str:

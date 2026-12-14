@@ -183,6 +183,7 @@ class GamePage(Adw.NavigationPage):
         self.status_row: Adw.ActionRow | None = None
         self.stop_button: Gtk.Button | None = None
         self._poll_source = 0
+        self._pad_process = None
 
         header = Gtk.HeaderBar()
         header.set_title_widget(Adw.WindowTitle(title=game.name, subtitle=f"Version {game.version}"))
@@ -348,6 +349,29 @@ class GamePage(Adw.NavigationPage):
                                active=bool(game.settings.get("invert_y", False)))
         invert.connect("notify::active", self._on_setting, "invert_y")
         mouse.add(invert)
+
+        pad = Adw.SwitchRow(
+            title="Virtual gamepad for mouse look",
+            subtitle="The game ignores mouse look until it sees a right stick. "
+                     "Left click fires, right click holds aim.",
+            active=bool(game.settings.get("gamepad", True)))
+        pad.connect("notify::active", self._on_setting, "gamepad")
+        mouse.add(pad)
+
+        pad_sensitivity = Adw.SpinRow.new_with_range(0.2, 3.0, 0.05)
+        pad_sensitivity.set_title("Look sensitivity (pad)")
+        pad_sensitivity.set_digits(2)
+        pad_sensitivity.set_value(float(game.settings.get("gamepad_sensitivity", 1.0)))
+        pad_sensitivity.connect("notify::value", self._on_setting, "gamepad_sensitivity")
+        mouse.add(pad_sensitivity)
+
+        test = Adw.ActionRow(title="Test the virtual pad",
+                             subtitle="Create it, move it, and read it back")
+        test_button = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
+        test_button.connect("clicked", self._on_test_pad)
+        test.add_suffix(test_button)
+        test.set_activatable_widget(test_button)
+        mouse.add(test)
         page.add(mouse)
 
         display = Adw.PreferencesGroup(
@@ -459,6 +483,19 @@ class GamePage(Adw.NavigationPage):
 
         KeyDialog(self.get_root(), inputmap.label_for(action), picked)
 
+    def _on_test_pad(self, _button) -> None:
+        from . import gamepad
+
+        def work() -> None:
+            try:
+                ok = gamepad.self_test() == 0
+                text = "Virtual pad works" if ok else "The pad did not answer"
+            except OSError as exc:
+                text = f"No pad: {exc.strerror or exc}"
+            GLib.idle_add(lambda: self.toasts.add_toast(Adw.Toast(title=text)))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _on_resolution(self, row, _pspec) -> None:
         index = row.get_selected()
         if 0 <= index < len(inputmap.RESOLUTIONS):
@@ -542,7 +579,13 @@ class GamePage(Adw.NavigationPage):
                 launcher = Gio.SubprocessLauncher(flags=Gio.SubprocessFlags.NONE)
                 for name, value in runtime.launch_env(backend).items():
                     launcher.setenv(name, value, True)
-                launcher.spawnv(cmd)
+                # The pad must exist before the emulator looks for controllers.
+                self._start_pad(game)
+                try:
+                    launcher.spawnv(cmd)
+                except GLib.Error:
+                    self._stop_pad()
+                    raise
                 self.toasts.add_toast(Adw.Toast(
                     title=note or f"Starting with {backend.name}…", timeout=4))
             except GLib.Error as exc:
@@ -572,11 +615,41 @@ class GamePage(Adw.NavigationPage):
         return True
 
     def _stop_polling(self, *_args) -> None:
+        self._stop_pad()
         if self._poll_source:
             GLib.source_remove(self._poll_source)
             self._poll_source = 0
 
+    def _start_pad(self, game) -> None:
+        """Run the virtual pad beside the game, when the setting is on."""
+        self._stop_pad()
+        prepared = runtime.gamepad_command(game)
+        if not prepared:
+            return
+        command, extra = prepared
+        try:
+            launcher = Gio.SubprocessLauncher(flags=Gio.SubprocessFlags.NONE)
+            for name, value in extra.items():
+                launcher.setenv(name, value, True)
+            self._pad_process = launcher.spawnv(command)
+            self.toasts.add_toast(Adw.Toast(title="Virtual pad started", timeout=3))
+        except GLib.Error as exc:
+            self._pad_process = None
+            self.toasts.add_toast(Adw.Toast(
+                title=f"Virtual pad did not start: {exc.message}", timeout=5))
+
+    def _stop_pad(self) -> None:
+        process = self._pad_process
+        self._pad_process = None
+        if process is None:
+            return
+        try:
+            process.force_exit()
+        except GLib.Error:
+            pass
+
     def _on_stop(self, _button) -> None:
+        self._stop_pad()
         self.stop_button.set_sensitive(False)
         package = self.game.package
         page = self

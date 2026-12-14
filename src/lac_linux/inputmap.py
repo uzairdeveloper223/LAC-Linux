@@ -173,6 +173,8 @@ DEFAULT_BINDINGS = {
 
 DEFAULT_SETTINGS = {
     "capture_mouse": True,
+    "gamepad": True,
+    "gamepad_sensitivity": 1.0,
     "sensitivity": 1.0,
     "invert_y": False,
     "left_handed": False,
