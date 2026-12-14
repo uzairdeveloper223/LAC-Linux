@@ -19,6 +19,26 @@ from . import inputmap, processes, runtime, setup, storage  # noqa: E402
 from .library import Game, extract_payload, human_size, inspect_xapk, load_library  # noqa: E402
 
 
+MODE_NAMES = {"game": "in a world scene", "menu": "in a menu",
+              "editor": "in the editor", "unknown": "state unknown"}
+
+
+def describe_input(status: dict, running: bool) -> str:
+    """One line about the pad and the pointer, from the helper's status file."""
+    if not status:
+        return "The pad starts with the game"
+    if not running:
+        return "The game is not running"
+    mode = MODE_NAMES.get(status.get("mode", "unknown"), "state unknown")
+    if status.get("captured"):
+        aim = " · aiming" if status.get("aiming") else ""
+        return f"Pointer captured · {mode}{aim}"
+    note = str(status.get("capture_note") or "")
+    if note and note not in ("captured", "no game state yet"):
+        return f"Pointer free · {mode} · {note}"
+    return f"Pointer free · {mode}"
+
+
 def make_badge(text: str) -> Gtk.Label:
     return Gtk.Label(label=text, css_classes=["badge"], valign=Gtk.Align.CENTER)
 
@@ -182,6 +202,7 @@ class GamePage(Adw.NavigationPage):
         self.launch_button: Gtk.Button | None = None
         self.status_row: Adw.ActionRow | None = None
         self.stop_button: Gtk.Button | None = None
+        self.input_row: Adw.ActionRow | None = None
         self._poll_source = 0
         self._pad_process = None
 
@@ -332,11 +353,21 @@ class GamePage(Adw.NavigationPage):
             page.add(pref_group)
 
         mouse = Adw.PreferencesGroup(title="Mouse", description="Look controls on foot and in vehicles")
-        capture = Adw.SwitchRow(title="Capture mouse",
-                                subtitle="Lock the pointer while playing",
-                                active=bool(game.settings.get("capture_mouse", True)))
+        capture = Adw.SwitchRow(
+            title="Capture mouse in a world scene",
+            subtitle="Grab the pointer only when the player is in the game. "
+                     "Menus, the phone and the editor keep the normal pointer.",
+            active=bool(game.settings.get("capture_mouse", True)))
         capture.connect("notify::active", self._on_setting, "capture_mouse")
         mouse.add(capture)
+
+        free_row = Adw.ActionRow(
+            title="Free the mouse while playing",
+            subtitle="Press F9 or the middle mouse button. A click in the game window takes it back.")
+        mouse.add(free_row)
+
+        self.input_row = Adw.ActionRow(title="Input status", subtitle="Not started")
+        mouse.add(self.input_row)
 
         sensitivity = Adw.SpinRow.new_with_range(0.2, 3.0, 0.05)
         sensitivity.set_title("Sensitivity")
@@ -353,7 +384,7 @@ class GamePage(Adw.NavigationPage):
         pad = Adw.SwitchRow(
             title="Virtual gamepad for mouse look",
             subtitle="The game ignores mouse look until it sees a right stick. "
-                     "Left click fires, right click holds aim.",
+                     "Left click fires, right click turns aim on and off.",
             active=bool(game.settings.get("gamepad", True)))
         pad.connect("notify::active", self._on_setting, "gamepad")
         mouse.add(pad)
@@ -573,28 +604,28 @@ class GamePage(Adw.NavigationPage):
             return
         backend = runtime.recommend(game)
         cmd = runtime.launch_command(backend, game)
-        if cmd:
+        if not cmd:
+            self._show_blocked(
+                f"{backend.name} cannot run this build yet.",
+                backend.reason,
+            )
+            return
+
+        def spawn() -> None:
             try:
                 note = runtime.prepare(backend, game)
                 launcher = Gio.SubprocessLauncher(flags=Gio.SubprocessFlags.NONE)
                 for name, value in runtime.launch_env(backend).items():
                     launcher.setenv(name, value, True)
-                # The pad must exist before the emulator looks for controllers.
-                self._start_pad(game)
-                try:
-                    launcher.spawnv(cmd)
-                except GLib.Error:
-                    self._stop_pad()
-                    raise
+                launcher.spawnv(cmd)
                 self.toasts.add_toast(Adw.Toast(
                     title=note or f"Starting with {backend.name}…", timeout=4))
             except GLib.Error as exc:
                 self._show_blocked(f"Could not start: {exc.message}", backend.reason)
-            return
-        self._show_blocked(
-            f"{backend.name} cannot run this build yet.",
-            backend.reason,
-        )
+
+        # The pad must exist before the emulator looks for controllers, and
+        # the node appears a moment after the helper starts. Wait for it.
+        self._start_pad(game, spawn)
 
     def _on_assets(self, _button) -> None:
         from .viewer import AssetsPage
@@ -607,6 +638,8 @@ class GamePage(Adw.NavigationPage):
         running = bool(items)
         if self.status_row is not None:
             self.status_row.set_subtitle(processes.describe(self.game.package, items))
+        if self.input_row is not None:
+            self.input_row.set_subtitle(describe_input(runtime.pad_status(self.game), running))
         if self.stop_button is not None:
             self.stop_button.set_visible(running)
         if self.launch_button is not None:
@@ -620,23 +653,42 @@ class GamePage(Adw.NavigationPage):
             GLib.source_remove(self._poll_source)
             self._poll_source = 0
 
-    def _start_pad(self, game) -> None:
-        """Run the virtual pad beside the game, when the setting is on."""
+    def _start_pad(self, game, then) -> None:
+        """Run the pad beside the game, then continue once the kernel has it."""
         self._stop_pad()
         prepared = runtime.gamepad_command(game)
-        if not prepared:
+        if prepared is None:
+            then()
             return
-        command, extra = prepared
+        try:
+            prepared.ready.unlink()
+        except OSError:
+            pass
         try:
             launcher = Gio.SubprocessLauncher(flags=Gio.SubprocessFlags.NONE)
-            for name, value in extra.items():
+            for name, value in prepared.env.items():
                 launcher.setenv(name, value, True)
-            self._pad_process = launcher.spawnv(command)
-            self.toasts.add_toast(Adw.Toast(title="Virtual pad started", timeout=3))
+            self._pad_process = launcher.spawnv(prepared.command)
         except GLib.Error as exc:
             self._pad_process = None
             self.toasts.add_toast(Adw.Toast(
                 title=f"Virtual pad did not start: {exc.message}", timeout=5))
+            then()
+            return
+
+        def wait(tries: int) -> bool:
+            if prepared.ready.exists():
+                self.toasts.add_toast(Adw.Toast(title="Virtual pad ready", timeout=2))
+                then()
+                return False
+            if tries >= 40:
+                self.toasts.add_toast(Adw.Toast(
+                    title="The pad did not answer; starting the game anyway", timeout=5))
+                then()
+                return False
+            return True
+
+        GLib.timeout_add(100, wait, 1)
 
     def _stop_pad(self) -> None:
         process = self._pad_process

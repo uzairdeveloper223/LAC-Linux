@@ -153,34 +153,69 @@ def launch_env(backend: Backend, game: Game | None = None) -> dict[str, str]:
     if backend.id == "translator" and game is not None:
         from .inputmap import settings_merged
 
-        resolution = str(settings_merged(game.settings).get("resolution", "540"))
+        settings = settings_merged(game.settings)
+        resolution = str(settings.get("resolution", "540"))
         if resolution:
             env["BIFROST_ANDROID_RESOLUTION"] = resolution
+        if settings.get("gamepad"):
+            # Keep Start and Select for the game and never swap the pad for
+            # the emulator's touch cursor: the pad is the whole input path.
+            env["BIFROST_ANDROID_CONTROLLER"] = "gamepad"
     return env
 
 
-def gamepad_command(game: Game) -> tuple[list[str], dict[str, str]] | None:
+@dataclass
+class PadCommand:
+    """The virtual pad helper, with the files the window waits on."""
+
+    command: list[str]
+    env: dict[str, str]
+    ready: Path
+    status: Path
+
+
+def gamepad_command(game: Game) -> PadCommand | None:
     """The virtual pad helper, when the setting asks for it.
 
     bifrost-emu hands the game a touchscreen, so the game's mouse axis stays
     still. The pad gives it a right stick instead. Only Linux input is used,
     so the helper runs beside any backend.
     """
+    from . import gamepad
     from .inputmap import settings_merged
 
     settings = settings_merged(game.settings)
     if not settings.get("gamepad"):
         return None
     root = Path(__file__).resolve().parents[2]
+    folder = gamepad.status_dir()
+    ready = folder / f"{game.package}.pad-ready.json"
+    status = folder / f"{game.package}.pad-status.json"
     args = ["--sensitivity", str(settings.get("gamepad_sensitivity", 1.0)),
-            "--follow", game.package, "--grace", "120"]
+            "--follow", game.package, "--grace", "120",
+            "--ready-file", str(ready), "--status-file", str(status)]
     if settings.get("invert_y"):
         args.append("--invert-y")
+    if not settings.get("capture_mouse", True):
+        args.append("--no-auto-capture")
     env = {}
     source = root / "src"
     if source.is_dir():
         env["PYTHONPATH"] = str(source)
-    return [sys.executable, "-m", "lac_linux.gamepad", *args], env
+    return PadCommand([sys.executable, "-m", "lac_linux.gamepad", *args], env, ready, status)
+
+
+def pad_status(game: Game) -> dict:
+    """The last state the pad helper wrote, for the game page."""
+    import json
+
+    from . import gamepad
+
+    path = gamepad.status_dir() / f"{game.package}.pad-status.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def prepare(backend: Backend, game: Game) -> str:
